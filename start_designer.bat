@@ -1,12 +1,22 @@
 @echo off
 REM ============================================================
 REM  RO Designer - one-click launcher
-REM  Starts the local server and opens the browser.
+REM  Prefer the packaged application, otherwise open the source desktop.
 REM ============================================================
 setlocal
 cd /d "%~dp0"
 
 echo === RO Designer launcher ===
+
+if exist "dist\RO-Designer-3D.exe" (
+    start "" "dist\RO-Designer-3D.exe"
+    goto :eof
+)
+
+if exist "dist\RO-Designer.exe" (
+    start "" "dist\RO-Designer.exe"
+    goto :eof
+)
 
 REM 1) Prefer the system Python if deps are already installed
 set PY=python
@@ -23,9 +33,8 @@ echo [setup] Installing dependencies into .venv ...
 set PY=.venv\Scripts\python.exe
 
 :run
-echo [start] http://127.0.0.1:8000  (Ctrl+C to stop)
-start "" http://127.0.0.1:8000
-%PY% -m uvicorn main:app --host 127.0.0.1 --port 8000 --app-dir backend
+%PY% desktop.py
+if errorlevel 1 goto :err
 goto :eof
 
 :err

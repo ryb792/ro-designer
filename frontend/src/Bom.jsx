@@ -1,67 +1,114 @@
 import React from 'react'
+import { buildCutList, cutListCsv, nominalTubePrice } from './cutList.js'
+import './bom.css'
 
-// 按画布元件聚合 BOM。pipe 按总米数（2分 1元/m、3分 2元/m），其余按件数。
-export default function Bom({ nodes, lib }) {
-  const defs = Object.fromEntries(lib.components.map(c => [c.id, c]))
-  const count = {}
-  const pipeLen = { '2分': 0, '3分': 0 }
-  nodes.forEach(n => {
-    const cid = n.data.compId
-    if (cid === 'pipe') {
-      pipeLen[n.data.params.size || '2分'] += parseFloat(n.data.params.length_m || 0)
+function downloadCutList(rows) {
+  const url = URL.createObjectURL(new Blob([cutListCsv(rows)], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'RO-裁管清单.csv'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+const profileText = spec => `外径 ${spec.outerDiameter} · 内径 ${spec.innerDiameter} · 最小弯曲半径 ${spec.minBendRadius} mm`
+const tubeName = diameter => {
+  const nominal = diameter === 6.35 ? ' 2分' : diameter === 9.525 ? ' 3分' : ''
+  return `PE管${nominal} · Ø${diameter} mm`
+}
+
+function CutList({ rows, draftCount, onLocate }) {
+  const validCount = rows.length - draftCount
+  return <section className="bom-cut-list">
+    <div className="cad-section-title">
+      <h2>裁管清单</h2>
+      <button type="button" disabled={!validCount} onClick={() => downloadCutList(rows)}>导出 CSV</button>
+    </div>
+    <p className="cad-muted">
+      {validCount} 段已校验{draftCount ? ` · ${draftCount} 段草稿未计入裁管和用料` : ''}
+    </p>
+    {rows.length === 0
+      ? <p className="cad-muted">在三维工作台接管后生成清单。</p>
+      : <details className="bom-cut-details" open={rows.length <= 5}>
+        <summary>逐段尺寸和端口</summary>
+        <ol>
+          {rows.map(row => <li key={row.id}>
+            <div>
+              {onLocate
+                ? <button type="button" aria-label={`定位管段 ${row.tag}`} title="在装配中定位" onClick={() => onLocate(row.id)}>{row.tag}</button>
+                : <span>{row.tag}</span>}
+              <strong>{row.valid ? `${row.cutLength.toFixed(1)} mm` : '待校验'}</strong>
+            </div>
+            <span>{row.from} → {row.to}</span>
+            <small>{profileText(row)}</small>
+          </li>)}
+        </ol>
+      </details>}
+    {validCount > 0 && <p className="cad-muted">裁管长度包含两端插入量。</p>}
+  </section>
+}
+
+function partsList(nodes, lib, tubeGroups) {
+  const definitions = new Map(lib.components.map(component => [component.id, component]))
+  const quantities = new Map()
+  const straightLengths = new Map()
+  for (const { data } of nodes) {
+    if (data.compId === 'pipe') {
+      const size = data.params.size === '3分' ? '3分' : '2分'
+      const length = Math.max(0, Number(data.params.length_m) || 0)
+      if (Number.isFinite(length)) straightLengths.set(size, (straightLengths.get(size) || 0) + length)
     } else {
-      count[cid] = (count[cid] || 0) + 1
+      quantities.set(data.compId, (quantities.get(data.compId) || 0) + 1)
     }
-  })
-
-  const rows = []
-  Object.entries(count).forEach(([cid, qty]) => {
-    const def = defs[cid]
-    if (!def?.bom) return
-    rows.push({
-      item: def.bom.item, qty, unit: '个',
-      price: def.bom.unit_price, total: qty * def.bom.unit_price,
-      source: def.bom.source, note: def.bom.note,
-    })
-  })
-  Object.entries(pipeLen).forEach(([size, len]) => {
-    if (len <= 0) return
-    const unitPrice = size === '2分' ? 1 : 2
-    rows.push({
-      item: `PE管 ${size}`, qty: len.toFixed(1), unit: 'm',
-      price: unitPrice, total: Math.ceil(len) * unitPrice,
-      source: 'smzdm 250元DIY（2分1元/m、3分2元/m，CCK）2026-12',
-      note: '按整米向上取整计价',
-    })
-  })
-
-  const total = rows.reduce((a, r) => a + r.total, 0)
-  if (!rows.length) {
-    return <div className="bom empty"><p>画布上还没有元件。</p></div>
   }
-  return (
-    <div className="bom">
+  const parts = []
+  for (const [id, quantity] of quantities) {
+    const bom = definitions.get(id)?.bom
+    if (!bom) continue
+    const price = bom.unit_price ?? null
+    parts.push({ id, item: bom.item, quantity, unit: '个', price,
+      total: price == null ? null : quantity * price, source: bom.source, note: bom.note })
+  }
+  for (const group of tubeGroups) {
+    const length = group.cutLength / 1000
+    const price = nominalTubePrice(group)
+    parts.push({ id: group.key, item: tubeName(group.outerDiameter),
+      quantity: length.toFixed(3), unit: 'm', price, total: price == null ? null : Math.ceil(length) * price,
+      note: profileText(group), source: price == null ? '暂无价格' : '预算按整米向上取整' })
+  }
+  for (const [size, length] of straightLengths) {
+    if (!length) continue
+    const price = size === '2分' ? 1 : 2
+    parts.push({ id: size, item: `PE 直管 ${size}`, quantity: length.toFixed(3), unit: 'm',
+      price, total: Math.ceil(length) * price, source: '单独添加的直管 · 预算按整米向上取整' })
+  }
+  return parts
+}
+
+export default function Bom({ nodes, lib, routes, onLocate }) {
+  const cutList = buildCutList(nodes, routes)
+  const rows = partsList(nodes, lib, cutList.groups)
+  const total = rows.reduce((sum, row) => sum + (row.total || 0), 0)
+
+  return <div className="bom">
+    {routes && <CutList {...cutList} onLocate={onLocate} />}
+    <div className="cad-section-title"><h2>材料汇总</h2></div>
+    {rows.length === 0 ? <p className="cad-muted">画布上还没有可统计的材料。</p> : <>
       <table className="tbl">
         <thead><tr><th>配件</th><th>数量</th><th>单价¥</th><th>小计¥</th></tr></thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              <td>
-                {r.item}
-                {r.note && <div className="muted small">{r.note}</div>}
-                <div className="muted small">{r.source}</div>
-              </td>
-              <td>{r.qty}{r.unit}</td>
-              <td>{r.price}</td>
-              <td>{r.total}</td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot><tr><td colSpan="3"><b>合计（预算参考）</b></td><td><b>¥{total}</b></td></tr></tfoot>
+        <tbody>{rows.map(row => <tr key={row.id}>
+          <td>
+            {row.item}
+            {row.note && <div className="muted small">{row.note}</div>}
+            {row.source && <div className="muted small">{row.source}</div>}
+          </td>
+          <td>{row.quantity}{row.unit}</td>
+          <td>{row.price ?? '—'}</td>
+          <td>{row.total ?? '—'}</td>
+        </tr>)}</tbody>
+        <tfoot><tr><td colSpan="3"><b>已定价材料小计</b></td><td><b>¥{total.toFixed(2)}</b></td></tr></tfoot>
       </table>
-      <div className="muted small">
-        价格为 2026-12 查询的通用配件行情（什么值得买 DIY 教程 / 京东选购指南），仅作预算参考，不含运费与工具（扳手/切管器等约 10~20 元）。
-      </div>
-    </div>
-  )
+      <p className="muted small">配件价格为通用行情参考，管材按相同规格汇总。</p>
+    </>}
+  </div>
 }

@@ -1,500 +1,569 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, addEdge } from 'reactflow'
 import { getComponents, simulate, listSchemes, saveScheme, loadScheme, deleteScheme, downloadReport } from './api.js'
+import { buildAssembly, edgeId, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
+import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
+import AssemblyViewport from './AssemblyViewport.jsx'
+import { defaultGraph } from './defaultGraph.js'
+import { buildCutList } from './cutList.js'
 import Palette from './Palette.jsx'
 import Canvas from './Canvas.jsx'
 import Inspector from './Inspector.jsx'
 import Results, { ScenarioBar } from './Results.jsx'
 import Bom from './Bom.jsx'
+import './assembly.css'
 
-let uid = 100
-const nid = () => `n${uid++}`
+const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
+const electricalStyle = { stroke: '#c78626', strokeWidth: 2, strokeDasharray: '6 4' }
 
-// 内置示例：典型五级有桶 RO 机（与 tests/test_typical.py 同一条水路）
-function defaultGraph() {
-  const N = (id, component_id, params, x, y) => ({
-    id, type: 'comp', position: { x, y },
-    data: { compId: component_id, params: { ...params } },
-  })
-  const nodes = [
-    N('n1', 'inlet', { p_in: 2.5, tds_in: 300 }, 20, 130),
-    N('n2', 'pp', {}, 150, 130),
-    N('n3', 'udf', {}, 280, 130),
-    N('n4', 'cto', {}, 410, 130),
-    N('n5', 'low_switch', { p_off: 0.5, p_on: 0.8 }, 540, 130),
-    N('n20', 'solenoid_inlet', {}, 670, 130),
-    N('n6', 'pump', { h0: 8, q_work: 0.6, p_work: 5.0, current_a: 1.5 }, 800, 130),
-    N('n7', 'ro_mem', { gpd: 75, p_test: 4.14, rejection: 97 }, 950, 120),
-    N('n8', 'check_valve', {}, 1130, 220),
-    N('n9', 'high_switch', { p_off: 2.5, p_on: 2.0 }, 1280, 220),
-    N('n10', 'tee', {}, 1430, 215),
-    N('n11', 'ball_valve', {}, 1580, 130),
-    N('n12', 'tank', { mode: 'charging', p_now: 2.2 }, 1720, 120),
-    N('n13', 't33', {}, 1580, 310),
-    N('n14', 'faucet', { open_pct: 0 }, 1720, 310),
-    N('n22', 'tee', {}, 1130, 400),
-    N('n15', 'ratio_valve', {}, 1280, 400),
-    N('n21', 'flush_kit', { current_a: 0.3 }, 1280, 510),
-    N('n17', 'power', { max_a: 2.0 }, 30, 470),
-    N('n16', 'controller', { action: 'make_water' }, 190, 470),
-    N('n18', 'bracket', {}, 400, 470),
-  ]
-  const E = (s, sp, t, tp) => ({
-    id: `e-${s}-${sp}-${t}-${tp}`,
-    source: s, sourceHandle: sp, target: t, targetHandle: tp,
-  })
-  const water = [
-    E('n1', 'out', 'n2', 'in'), E('n2', 'out', 'n3', 'in'), E('n3', 'out', 'n4', 'in'),
-    E('n4', 'out', 'n5', 'in'), E('n5', 'out', 'n20', 'in'), E('n20', 'out', 'n6', 'in'),
-    E('n6', 'out', 'n7', 'in'),
-    E('n7', 'perm', 'n8', 'in'), E('n8', 'out', 'n9', 'in'), E('n9', 'out', 'n10', 'p1'),
-    E('n10', 'p2', 'n11', 'in'), E('n11', 'out', 'n12', 'in'),
-    E('n10', 'p3', 'n13', 'in'), E('n13', 'out', 'n14', 'in'),
-    E('n7', 'conc', 'n22', 'p1'), E('n22', 'p2', 'n15', 'in'), E('n22', 'p3', 'n21', 'in'),
-  ]
-  const wires = [
-    E('n17', 'e_plus', 'n16', 'dc_plus'),
-    E('n16', 'dc_minus', 'n17', 'e_minus'),
-    E('n16', 'o_pump_p', 'n5', 'e1'),
-    E('n5', 'e2', 'n9', 'e1'),
-    E('n9', 'e2', 'n6', 'e_plus'),
-    E('n6', 'e_minus', 'n17', 'e_minus'),
-    E('n16', 'o_inlet_p', 'n20', 'e_plus'),
-    E('n20', 'e_minus', 'n17', 'e_minus'),
-    E('n16', 'o_flush_p', 'n21', 'e_plus'),
-    E('n21', 'e_minus', 'n17', 'e_minus'),
-  ]
-  const wiresSet = new Set(wires.map(w => w.id))
-  const edges = [...water, ...wires.map(w => ({
-    ...w, type: 'default',
-    style: { stroke: '#f59e0b', strokeWidth: 2, strokeDasharray: '6 4' },
-    data: { elec: true },
-  }))]
-  void wiresSet
-  return { nodes, edges }
+function portDef(node, portId) {
+  return node?.data.compDef?.ports?.find(port => port.id === portId)
 }
 
-function toGraphJson(nodes, edges) {
+function connection(source, sourceHandle, target, targetHandle, elec) {
+  return { id: edgeId(source, sourceHandle, target, targetHandle), source, sourceHandle, target, targetHandle,
+    type: 'default', ...(elec ? { style: electricalStyle, data: { elec: true } } : {}) }
+}
+
+function fromGraph(graph, lib, sample = false) {
+  const defs = new Map(lib.components.map(component => [component.id, component]))
+  const nodes = graph.nodes.map(node => ({
+    id: node.id, type: 'comp', position: node.position || { x: 100, y: 100 },
+    data: { compId: node.component_id, params: node.params || {}, compDef: defs.get(node.component_id) },
+  })).filter(node => node.data.compDef)
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const edges = (graph.edges || []).filter(edge => byId.has(edge.from_node) && byId.has(edge.to_node)).map(edge => {
+    const electric = portDef(byId.get(edge.from_node), edge.from_port)?.elec
+      && portDef(byId.get(edge.to_node), edge.to_port)?.elec
+    return connection(edge.from_node, edge.from_port, edge.to_node, edge.to_port, electric)
+  })
+  const assembly = makeAssembly(nodes, sample, graph.assembly)
+  const validEdges = new Set(edges.map(edge => edge.id))
+  assembly.tubes = Object.fromEntries(Object.entries(assembly.tubes).filter(([id]) => validEdges.has(id)))
+  return { nodes, edges, assembly }
+}
+
+function graphJson({ nodes, edges, assembly }) {
   return {
-    nodes: nodes.map(n => ({
-      id: n.id, component_id: n.data.compId, params: n.data.params,
-      position: n.position,
-    })),
-    edges: edges.map(e => ({
-      from_node: e.source, from_port: e.sourceHandle || 'out',
-      to_node: e.target, to_port: e.targetHandle || 'in',
-    })),
+    nodes: nodes.map(node => ({ id: node.id, component_id: node.data.compId, params: node.data.params,
+      position: node.position })),
+    edges: edges.map(edge => ({ from_node: edge.source, from_port: edge.sourceHandle,
+      to_node: edge.target, to_port: edge.targetHandle })),
+    ...(assembly ? { assembly } : {}),
   }
 }
+
+function makeSample(lib) {
+  return fromGraph(graphJson(defaultGraph()), lib, true)
+}
+
+function tidy(project) {
+  const ids = new Set(project.nodes.map(node => node.id))
+  const edges = project.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target))
+  if (edges.length === project.edges.length && Object.keys(project.assembly.placements).every(id => ids.has(id))) return project
+  const edgeIds = new Set(edges.map(edge => edge.id))
+  return { ...project, edges, assembly: { ...project.assembly,
+    placements: Object.fromEntries(Object.entries(project.assembly.placements).filter(([id]) => ids.has(id))),
+    tubes: Object.fromEntries(Object.entries(project.assembly.tubes).filter(([id]) => edgeIds.has(id))),
+  } }
+}
+
+const decimal = value => Math.round(value * 1000) / 1000
+const controls = [['select', '选择'], ['move', '移动'], ['rotate', '旋转'], ['connect', '接管']]
 
 export default function App() {
   const [lib, setLib] = useState(null)
-  const [nodes, setNodes] = useState([])
-  const [edges, setEdges] = useState([])
-  const [selectedId, setSelectedId] = useState(null)
-  const [result, setResult] = useState(null)
-  const [showResult, setShowResult] = useState(true)
+  const [project, setProject] = useState(empty)
+  const [selection, setSelection] = useState(null)
+  const [firstPort, setFirstPort] = useState(null)
+  const [workPoint, setWorkPoint] = useState(null)
+  const [mode, setMode] = useState('select')
+  const [layout, setLayout] = useState('3d')
+  const activeLayout = useRef('3d')
+  const [view, setView] = useState(null)
+  const [snap, setSnap] = useState(true)
+  const [showFlow, setShowFlow] = useState(true)
+  const [showWires, setShowWires] = useState(false)
+  const [tab, setTab] = useState('params')
   const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [rightTab, setRightTab] = useState('params')
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
   const [schemes, setSchemes] = useState([])
   const [schemeName, setSchemeName] = useState('')
-  const rfWrap = useRef(null)
-  // 撤销/重做历史（只记录结构操作：添加/删除/连线/复制）
+  const [activeName, setActiveName] = useState('')
+  const [saveNote, setSaveNote] = useState('')
+  const projectRef = useRef(empty)
+  const savedRef = useRef(null)
+  const saves = useRef(Promise.resolve())
+  const loadIndex = useRef(0)
   const past = useRef([])
   const future = useRef([])
-  const stateRef = useRef({ nodes: [], edges: [] })
-  stateRef.current = { nodes, edges }
+  const { nodes, edges, assembly } = project
+  const scene = useMemo(() => buildAssembly(nodes, edges, assembly), [nodes, edges, assembly])
+  const graph = useMemo(() => graphJson(project), [project])
+  const expanded = useMemo(() => simulationGraph(graph, scene.routes), [graph, scene])
+  const analysisGraph = layout === '3d' ? expanded : graph
+  const selectedNode = selection?.kind === 'component' ? nodes.find(node => node.id === selection.id) : null
+  const selectedItem = scene.byId[selectedNode?.id]
+  const selectedRoute = selection?.kind === 'tube' ? scene.routes[selection.id] : null
+  const payload = useMemo(() => ({ graph, result }), [graph, result])
+
+  function updateProject(next) {
+    projectRef.current = next
+    setProject(next)
+  }
+
+  function commit(change, history = true, invalidate = true) {
+    const before = projectRef.current
+    const next = tidy(change(before))
+    if (next === before) return
+    if (history) pushHistory()
+    updateProject(next)
+    if (invalidate) setResult(null)
+  }
 
   function pushHistory() {
-    // 删除节点会同时触发节点与连线的 remove 回调（两次 pushHistory）：
-    // 快照与栈顶相同则去重，避免出现"中间态快照"让第一次 Ctrl+Z 看起来无效
-    const snap = JSON.parse(JSON.stringify(stateRef.current))
-    const top = past.current[past.current.length - 1]
-    if (top && JSON.stringify(top) === JSON.stringify(snap)) return
-    past.current = [...past.current.slice(-49), snap]
+    const before = projectRef.current
+    if (past.current.at(-1) === before) return
+    past.current = [...past.current.slice(-49), before]
     future.current = []
   }
-  function undo() {
-    if (!past.current.length) return
-    const prev = past.current.pop()
-    future.current = [...future.current, JSON.parse(JSON.stringify(stateRef.current))]
-    setNodes(prev.nodes); setEdges(prev.edges)
-    setSelectedId(null)
+
+  function restore(from, to) {
+    if (!from.current.length) return
+    to.current.push(projectRef.current)
+    updateProject(from.current.pop())
+    setSelection(null)
+    setFirstPort(null)
+    setWorkPoint(null)
+    setResult(null)
   }
-  function redo() {
-    if (!future.current.length) return
-    const nxt = future.current.pop()
-    past.current = [...past.current, JSON.parse(JSON.stringify(stateRef.current))]
-    setNodes(nxt.nodes); setEdges(nxt.edges)
-    setSelectedId(null)
+
+  async function refreshSchemes() {
+    try { setSchemes(await listSchemes()) } catch { /* the save action reports API errors */ }
   }
 
   useEffect(() => {
-    getComponents().then(L => {
-      // 分类颜色注入
-      const catColor = Object.fromEntries(L.categories.map(c => [c.id, c.color]))
-      L.components.forEach(c => { c._catColor = catColor[c.category] })
-      setLib(L)
-      // 载入默认示例
-      const g = defaultGraph()
-      g.nodes.forEach(n => { n.data.compDef = L.components.find(c => c.id === n.data.compId) })
-      setNodes(g.nodes)
-      setEdges(g.edges)
-    }).catch(e => setErr(`加载元件库失败：${e.message}`))
+    getComponents().then(data => {
+      const colors = new Map(data.categories.map(category => [category.id, category.color]))
+      data.components.forEach(component => { component._catColor = colors.get(component.category) })
+      updateProject(makeSample(data))
+      setLib(data)
+    }).catch(reason => setError(`元件库加载失败：${reason.message}`))
     refreshSchemes()
   }, [])
 
-  function refreshSchemes() { listSchemes().then(setSchemes).catch(() => {}) }
+  function enqueueSave(name, data) {
+    const pending = saves.current.catch(() => {}).then(() => saveScheme(name, data))
+    saves.current = pending
+    return pending
+  }
 
-  // ---- 自动保存 ----
-  // 方案名经 ref 镜像：在输入框打字不触发保存（effect 只盯画布内容），
-  // 纯写文件副作用，不 pushHistory、不改画布状态 → 不影响撤销/重做
-  const schemeNameRef = useRef('')
-  useEffect(() => { schemeNameRef.current = schemeName }, [schemeName])
-  const lastSavedRef = useRef('')
-  const [saveNote, setSaveNote] = useState('')
+  function flushNamedScheme() {
+    if (!activeName || activeName !== schemeName.trim() || savedRef.current === JSON.stringify(payload)) return saves.current.catch(() => {})
+    return enqueueSave(activeName, payload).then(() => {
+      savedRef.current = JSON.stringify(payload)
+    })
+  }
 
   useEffect(() => {
-    const t = setTimeout(async () => {
-      const name = schemeNameRef.current.trim()
-      if (!name || nodes.length === 0) return
-      try {
-        const payload = { graph: toGraphJson(nodes, edges), result }
-        const key = JSON.stringify(payload)
-        if (key === lastSavedRef.current) return   // 内容没变不重复写盘
-        await saveScheme(name, payload)
-        lastSavedRef.current = key
-        setSaveNote(`已自动保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`)
+    if (!activeName || activeName !== schemeName.trim() || savedRef.current === JSON.stringify(payload)) return undefined
+    const ticket = loadIndex.current
+    const timer = setTimeout(() => {
+      if (ticket !== loadIndex.current) return
+      enqueueSave(activeName, payload).then(() => {
+        if (ticket !== loadIndex.current) return
+        savedRef.current = JSON.stringify(payload)
+        setSaveNote('已自动保存')
         refreshSchemes()
-      } catch { /* 自动保存失败静默，不打断操作；手动保存时会报错 */ }
-    }, 2500)
-    return () => clearTimeout(t)
-  }, [nodes, edges, result])
+      }).catch(() => { if (ticket === loadIndex.current) setSaveNote('自动保存失败') })
+    }, 1700)
+    return () => clearTimeout(timer)
+  }, [activeName, schemeName, payload])
 
-  const selectedNode = nodes.find(n => n.id === selectedId)
-  // 多选（框选/Shift 点选）：React Flow 把 selected 标记写回 nodes，直接派生
-  const selNodes = nodes.filter(n => n.selected)
-
-  function deleteMulti() {
-    const ids = new Set(selNodes.map(n => n.id))
-    if (ids.size === 0) return
-    pushHistory()
-    setNodes(nds => nds.filter(n => !ids.has(n.id)))
-    setEdges(eds => eds.filter(e => !ids.has(e.source) && !ids.has(e.target)))
-    setSelectedId(null)
+  function select(value) {
+    setSelection(value)
+    setWorkPoint(null)
+    if (value) setTab('params')
+    if (!value && firstPort) setFirstPort(null)
   }
 
-  function updateSelectedParam(key, value) {
-    setNodes(nds => nds.map(n => n.id === selectedId
-      ? { ...n, data: { ...n.data, params: { ...n.data.params, [key]: value } } } : n))
+  function changeMode(value) {
+    setMode(value)
+    setFirstPort(null)
+    setWorkPoint(null)
+    setError('')
   }
 
-  function addComponent(compId, pos) {
-    const def = lib.components.find(c => c.id === compId)
-    if (!def) return
-    const params = {}
-    def.params.forEach(p => { params[p.key] = p.default })
-    const node = {
-      id: nid(), type: 'comp',
-      position: pos || { x: 100 + Math.random() * 300, y: 100 + Math.random() * 200 },
-      data: { compId, params, compDef: def },
-    }
-    pushHistory()
-    setNodes(nds => [...nds, node])
-    setSelectedId(node.id)
-    setRightTab('params')
+  function changePlacement(id, values) {
+    commit(before => ({ ...before, assembly: { ...before.assembly, placements: {
+      ...before.assembly.placements, [id]: { ...before.assembly.placements[id], ...values },
+    } } }))
   }
 
-  function isElecPort(nodeId, portId) {
-    const n = nodes.find(nn => nn.id === nodeId)
-    if (!n?.data?.compDef) return false
-    const pd = (n.data.compDef.ports || []).find(p => p.id === (portId || ''))
-    return !!(pd && pd.elec)
+  function changeSettings(id, settings) {
+    commit(before => ({ ...before, assembly: { ...before.assembly,
+      tubes: { ...before.assembly.tubes, [id]: settings },
+    } }))
   }
 
-  function dirOf(nodeId, portId) {
-    const n = nodes.find(nn => nn.id === nodeId)
-    const pd = n?.data?.compDef?.ports?.find(p => p.id === (portId || ''))
-    return pd?.dir || 'any'
-  }
-
-  function portOccupied(nodeId, portId) {
-    const sid = `${nodeId}:${portId || ''}`
-    return edges.some(e =>
-      `${e.source}:${e.sourceHandle || ''}` === sid ||
-      `${e.target}:${e.targetHandle || ''}` === sid)
-  }
-
-  function onConnect(conn) {
-    const sElec = isElecPort(conn.source, conn.sourceHandle)
-    const tElec = isElecPort(conn.target, conn.targetHandle)
-    if (sElec !== tElec) {
-      setErr('水路端口不能接电线，电气端子不能接水管'); return
-    }
-    const sDir = dirOf(conn.source, conn.sourceHandle)
-    const tDir = dirOf(conn.target, conn.targetHandle)
-    if ((sDir !== 'any' && sDir !== 'out') || (tDir !== 'any' && tDir !== 'in')) {
-      setErr('连接方向不对：请从「出」端口拉到「入」端口（如泵出水→膜进水、电源+→电脑板+）；反向连接会被拒绝')
-      return
-    }
-    // 一对一：每个端口最多一条线（电源负极是汇流点，例外允许多连）
-    const srcComp = nodes.find(nn => nn.id === conn.source)?.data?.compId
-    const tgtComp = nodes.find(nn => nn.id === conn.target)?.data?.compId
-    const isNegBus = (srcComp === 'power' && conn.sourceHandle === 'e_minus') ||
-                     (tgtComp === 'power' && conn.targetHandle === 'e_minus')
-    if (!isNegBus && (portOccupied(conn.source, conn.sourceHandle) ||
-                      portOccupied(conn.target, conn.targetHandle))) {
-      setErr('该端口已有一条连线（端口一对一）：先删掉原有连线再接新线')
-      return
-    }
-    pushHistory()
-    setEdges(eds => addEdge({
-      ...conn,
-      id: `e-${conn.source}-${conn.sourceHandle || 'x'}-${conn.target}-${conn.targetHandle || 'x'}`,
-      type: 'default',
-      ...(sElec ? { style: { stroke: '#f59e0b', strokeWidth: 2, strokeDasharray: '6 4' },
-                   data: { elec: true } } : {}),
-    }, eds))
-  }
-
-  function deleteSelected() {
-    if (!selectedId) return
-    pushHistory()
-    setNodes(nds => nds.filter(n => n.id !== selectedId))
-    setEdges(eds => eds.filter(e => e.source !== selectedId && e.target !== selectedId))
-    setSelectedId(null)
+  function addComponent(type, position3d = null, position2d = null, duplicate = null) {
+    const definition = lib?.components.find(component => component.id === type)
+    if (!definition) return
+    const id = `n-${crypto.randomUUID()}`
+    const placementSource = duplicate && assembly.placements[duplicate.id]
+    const params = duplicate ? { ...duplicate.data.params } : Object.fromEntries(definition.params.map(param => [param.key, param.default]))
+    const node = { id, type: 'comp', position: position2d || { x: 100 + 18 * (nodes.length % 10), y: 145 + 18 * (nodes.length % 8) },
+      data: { compId: type, params, compDef: definition } }
+    const value = placementSource ? { ...structuredClone(placementSource), name: '', position: placementSource.position.map((axis, index) => axis + (index === 0 ? 35 : 0)) }
+      : { position: (position3d || suggestPlacement(type, params, assembly.cabinet, scene.items)).map(axis => snap ? Math.round(axis / 5) * 5 : decimal(axis)),
+        rotation: [0, 0, 0], dimensions: {}, name: '', mount: type === 'faucet' ? 'countertop' : 'free' }
+    commit(before => ({ ...before, nodes: [...before.nodes, node], assembly: { ...before.assembly,
+      placements: { ...before.assembly.placements, [id]: value },
+    } }))
+    select({ kind: 'component', id })
+    if (layout === '3d') changeMode('move')
   }
 
   function duplicateSelected() {
-    const src = nodes.find(n => n.id === selectedId)
-    if (!src) return
-    pushHistory()
-    const copy = {
-      ...JSON.parse(JSON.stringify(src)),
-      id: nid(),
-      position: { x: src.position.x + 40, y: src.position.y + 40 },
-    }
-    setNodes(nds => [...nds, copy])
-    setSelectedId(copy.id)
+    if (!selectedNode) return
+    const { x, y } = selectedNode.position
+    addComponent(selectedNode.data.compId, null, { x: x + 40, y: y + 40 }, selectedNode)
   }
 
-  async function runSim() {
-    setBusy(true); setErr('')
+  function setNodes(update) {
+    const before = projectRef.current.nodes
+    const next = typeof update === 'function' ? update(before) : update
+    const changed = next.length !== before.length || next.some((node, i) => node.data !== before[i]?.data)
+    commit(project => ({ ...project, nodes: next }), changed && next.length === before.length, changed)
+  }
+
+  function setEdges(update) {
+    commit(before => {
+      const next = typeof update === 'function' ? update(before.edges) : update
+      if (next.length === before.edges.length) return { ...before, edges: next }
+      const ids = new Set(next.map(edge => edge.id))
+      return { ...before, edges: next, assembly: { ...before.assembly,
+        tubes: Object.fromEntries(Object.entries(before.assembly.tubes).filter(([id]) => ids.has(id))),
+      } }
+    }, false)
+  }
+
+  function updateParam(key, value) {
+    if (!selectedNode) return
+    commit(before => ({ ...before, nodes: before.nodes.map(node => node.id === selectedNode.id
+      ? { ...node, data: { ...node.data, params: { ...node.data.params, [key]: value } } } : node) }))
+  }
+
+  function connect(candidate, reverseAllowed = false) {
+    const state = projectRef.current
+    const source = state.nodes.find(node => node.id === candidate.source)
+    const target = state.nodes.find(node => node.id === candidate.target)
+    const a = portDef(source, candidate.sourceHandle)
+    const b = portDef(target, candidate.targetHandle)
+    if (!a || !b) { setError('请选择有效的元件端口'); return null }
+    if (source.id === target.id) { setError('请在两个元件之间连接端口'); return null }
+    if (!!a.elec !== !!b.elec) { setError('水路端口与电气端子不能连接'); return null }
+    const direction = (start, end) => (start.dir || 'any') !== 'in' && (end.dir || 'any') !== 'out'
+    let edge = connection(source.id, a.id, target.id, b.id, a.elec)
+    if (!direction(a, b)) {
+      if (!reverseAllowed || !direction(b, a)) { setError('请连接一个出口与一个入口'); return null }
+      edge = connection(target.id, b.id, source.id, a.id, a.elec)
+    }
+    function occupied(node, port) {
+      if (node.data.compId === 'power' && port.id === 'e_minus') return false
+      return state.edges.some(existing => (existing.source === node.id && existing.sourceHandle === port.id)
+        || (existing.target === node.id && existing.targetHandle === port.id))
+    }
+    if (state.edges.some(existing => existing.id === edge.id) || occupied(source, a) || occupied(target, b)) {
+      setError('有端口已连接，请先移除原连线')
+      return null
+    }
+    commit(before => ({ ...before, edges: addEdge(edge, before.edges) }))
+    setError('')
+    return edge
+  }
+
+  function onPort(port) {
+    if (mode !== 'connect' || !firstPort) {
+      setMode('connect')
+      setFirstPort(port)
+      setError('')
+      return
+    }
+    if (firstPort.componentId === port.componentId && firstPort.id === port.id) {
+      setFirstPort(null)
+      return
+    }
+    const edge = connect({ source: firstPort.componentId, sourceHandle: firstPort.id,
+      target: port.componentId, targetHandle: port.id }, true)
+    if (edge) {
+      setFirstPort(null)
+      if (!port.elec && port.medium === 'water') select({ kind: 'tube', id: edge.id })
+    }
+  }
+
+  function deleteSelected() {
+    if (selection?.kind === 'tube') {
+      commit(before => {
+        const tubes = { ...before.assembly.tubes }
+        delete tubes[selection.id]
+        return { ...before, edges: before.edges.filter(edge => edge.id !== selection.id), assembly: { ...before.assembly, tubes } }
+      })
+    } else {
+      const ids = new Set(layout === '2d' ? nodes.filter(node => node.selected).map(node => node.id) : [])
+      if (selectedNode) ids.add(selectedNode.id)
+      if (!ids.size) return
+      commit(before => ({ ...before, nodes: before.nodes.filter(node => !ids.has(node.id)) }))
+    }
+    setSelection(null)
+    setWorkPoint(null)
+    setFirstPort(null)
+  }
+
+  function resetProject(next) {
+    loadIndex.current += 1
+    commit(() => next)
+    setSelection(null)
+    setFirstPort(null)
+    setWorkPoint(null)
+    setTab('params')
+    setMode('select')
+    setSchemeName('')
+    setActiveName('')
+    setSaveNote('')
+    setError('')
+    savedRef.current = null
+    setView({ preset: 'iso' })
+  }
+
+  async function newProject(next) {
+    const ticket = ++loadIndex.current
     try {
-      const r = await simulate(toGraphJson(nodes, edges))
-      setResult(r)
-      setShowResult(true)
-      setRightTab('results')
-    } catch (e) {
-      setErr(`仿真请求失败：${e.message}`)
-    } finally {
-      setBusy(false)
+      await flushNamedScheme()
+      if (ticket === loadIndex.current) resetProject(next)
+    } catch (reason) {
+      if (ticket === loadIndex.current) setError(`当前方案保存失败：${reason.message}`)
     }
   }
 
   async function doSave() {
-    const name = schemeName.trim() || `方案-${new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+    const entered = schemeName.trim()
+    if (/[\x00-\x1F\\/:*?"<>|]/.test(entered)) {
+      setError('方案名称含有文件系统不支持的字符')
+      return
+    }
+    const name = entered || `方案-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}`
+    if (name !== activeName && schemes.some(scheme => scheme.name.toLowerCase() === name.toLowerCase())
+      && !globalThis.confirm(`覆盖已保存的方案「${name}」？`)) return
+    const ticket = loadIndex.current
     try {
-      await saveScheme(name, { graph: toGraphJson(nodes, edges), result })
-      setSchemeName(name)   // 保留名字：下次保存 = 同名覆盖
+      const saved = await enqueueSave(name, payload)
+      if (ticket !== loadIndex.current) return
+      savedRef.current = JSON.stringify(payload)
+      setSchemeName(saved.name)
+      setActiveName(saved.name)
+      setSaveNote('已保存')
+      setError('')
       refreshSchemes()
-      setSaveNote(`已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`)
-      setErr('')
-    } catch (e) { setErr(`保存失败：${e.message}`) }
-  }
-
-  async function doDeleteCurrent() {
-    const name = schemeName.trim()
-    if (!name) { setErr('没有可删除的方案：请先在方案名框填入要删除的方案名（载入方案会自动回填）'); return }
-    if (!window.confirm(`确定删除方案「${name}」？保存文件将被移除，不可恢复。`)) return
-    try {
-      await deleteScheme(name)
-      setSchemeName(''); setSaveNote('')
-      refreshSchemes(); setErr('')
-    } catch (e) { setErr(`删除失败：${e.message}`) }
+    } catch (reason) { if (ticket === loadIndex.current) setError(`保存失败：${reason.message}`) }
   }
 
   async function doLoad(name) {
+    const ticket = ++loadIndex.current
     try {
+      await flushNamedScheme()
       const data = await loadScheme(name)
-      const L = lib
-      const nds = data.graph.nodes.map(n => ({
-        id: n.id, type: 'comp', position: n.position || { x: 100, y: 100 },
-        data: { compId: n.component_id, params: n.params || {}, compDef: L.components.find(c => c.id === n.component_id) },
-      })).filter(n => n.data.compDef)
-      setNodes(nds)
-      setEdges((data.graph.edges || []).map(e => {
-        const sn = nds.find(n => n.id === e.from_node)
-        const tn = nds.find(n => n.id === e.to_node)
-        const isE = (n, pid) => {
-          const pd = n?.data?.compDef?.ports?.find(p => p.id === (pid || ''))
-          return !!(pd && pd.elec)
-        }
-        const elec = isE(sn, e.from_port) && isE(tn, e.to_port)
-        return {
-          id: `e-${e.from_node}-${e.from_port}-${e.to_node}-${e.to_port}`,
-          source: e.from_node, sourceHandle: e.from_port,
-          target: e.to_node, targetHandle: e.to_port,
-          type: 'default',
-          ...(elec ? { style: { stroke: '#f59e0b', strokeWidth: 2, strokeDasharray: '6 4' },
-                       data: { elec: true } } : {}),
-        }
-      }))
-      setResult(null); setSelectedId(null)
-      setSchemeName(name)   // 回填方案名：后续修改 + 保存 = 覆盖原方案；自动保存也落到同一文件
-    } catch (e) { setErr(`读取方案失败：${e.message}`) }
+      if (ticket !== loadIndex.current) return
+      const next = fromGraph(data.graph, lib)
+      resetProject(next)
+      setSchemeName(name)
+      setActiveName(name)
+      setSaveNote('已打开')
+      savedRef.current = JSON.stringify({ graph: graphJson(next), result: null })
+    } catch (reason) { if (ticket === loadIndex.current) setError(`读取失败：${reason.message}`) }
   }
 
-  async function doReport() {
-    setBusy(true)
+  async function doDelete() {
+    if (!activeName || !globalThis.confirm(`删除已保存的方案「${activeName}」？`)) return
+    const ticket = ++loadIndex.current
     try {
-      const title = schemeName.trim() || '净水器设计方案'
-      await downloadReport(
-        { title, graph: toGraphJson(nodes, edges), result, lib_version: lib.version },
-        `${title}.pdf`)
-      setErr('')
-    } catch (e) { setErr(`报告导出失败：${e.message}`) }
+      await saves.current.catch(() => {})
+      await deleteScheme(activeName)
+      if (ticket !== loadIndex.current) return
+      setSchemeName('')
+      setActiveName('')
+      setSaveNote('')
+      refreshSchemes()
+    } catch (reason) { if (ticket === loadIndex.current) setError(`删除失败：${reason.message}`) }
+  }
+
+  async function runSim(scenarioNodes) {
+    const dimensionErrors = layout === '3d' && Object.values(scene.routes).some(route => !route.valid)
+    if (dimensionErrors) {
+      setError('请先处理草稿水管，再使用装配路径长度仿真。原理图可单独运行逻辑水路。')
+      setTab('checks')
+      return
+    }
+    const current = projectRef.current
+    const runLayout = layout
+    const input = Array.isArray(scenarioNodes)
+      ? { ...analysisGraph, nodes: analysisGraph.nodes.map(node => ({ ...node,
+        params: scenarioNodes.find(item => item.id === node.id)?.data.params || node.params })) }
+      : analysisGraph
+    setBusy(true)
+    setError('')
+    try {
+      const data = await simulate(input)
+      if (current !== projectRef.current || activeLayout.current !== runLayout) return
+      setResult(data)
+      setTab('results')
+    } catch (reason) {
+      if (current === projectRef.current && activeLayout.current === runLayout) setError(`仿真失败：${reason.message}`)
+    }
     finally { setBusy(false) }
   }
 
-  // ---------- 键盘操作 ----------
+  async function doReport() {
+    const title = schemeName.trim() || '净水器设计方案'
+    setBusy(true)
+    try {
+      const cut = layout === '3d' ? buildCutList(nodes, scene.routes) : null
+      const assembly_cut = cut && { routes: cut.rows.filter(row => row.valid),
+        draftCount: cut.draftCount, diagnosticCount: scene.diagnostics.length }
+      await downloadReport({ title, graph: analysisGraph, result: cut?.draftCount ? null : result,
+        lib_version: lib.version, assembly_cut }, `${title}.pdf`)
+    } catch (reason) { setError(`报告导出失败：${reason.message}`) }
+    finally { setBusy(false) }
+  }
+
   useEffect(() => {
-    function isInput(t) {
-      return t instanceof HTMLElement && (
-        t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' ||
-        t.tagName === 'SELECT' || t.isContentEditable)
-    }
-    function onKey(ev) {
-      const mod = ev.ctrlKey || ev.metaKey
-      const k = ev.key.toLowerCase()
-      // 输入框内：Ctrl+S 仍保存方案，其余键留给输入框（文本撤销/删除字符）
-      if (isInput(ev.target)) {
-        if (mod && k === 's') { ev.preventDefault(); doSave() }
-        return
-      }
-      if (mod && k === 'z') { ev.preventDefault(); ev.shiftKey ? redo() : undo(); return }
-      if (mod && k === 'y') { ev.preventDefault(); redo(); return }
-      if (mod && k === 'd') { ev.preventDefault(); duplicateSelected(); return }
-      if (mod && k === 's') { ev.preventDefault(); doSave(); return }
-      if (ev.key === 'Escape') {
-        setSelectedId(null)
-        setNodes(nds => nds.map(n => n.selected ? { ...n, selected: false } : n))
-        setEdges(eds => eds.map(e => e.selected ? { ...e, selected: false } : e))
-        return
-      }
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.key)
-          && (selectedId || selNodes.length > 1)) {
-        ev.preventDefault()
-        const step = ev.shiftKey ? 1 : 10
-        const dx = ev.key === 'ArrowLeft' ? -step : ev.key === 'ArrowRight' ? step : 0
-        const dy = ev.key === 'ArrowUp' ? -step : ev.key === 'ArrowDown' ? step : 0
-        // 多选整体微移；单选仍走 selectedId
-        const ids = new Set(selNodes.length > 1 ? selNodes.map(n => n.id) : [selectedId])
-        setNodes(nds => nds.map(n => ids.has(n.id)
-          ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } } : n))
+    function onKey(event) {
+      const mod = event.ctrlKey || event.metaKey
+      const key = event.key.toLowerCase()
+      if (mod && key === 's') { event.preventDefault(); doSave(); return }
+      if (event.target instanceof HTMLElement && event.target.closest('input,select,textarea,[contenteditable=true]')) return
+      if (mod && key === 'z') { event.preventDefault(); event.shiftKey ? restore(future, past) : restore(past, future); return }
+      if (mod && key === 'y') { event.preventDefault(); restore(future, past); return }
+      if (mod && key === 'd') { event.preventDefault(); duplicateSelected(); return }
+      if (key === 'escape') { changeMode('select'); select(null); return }
+      if (key === 'delete' || key === 'backspace') { event.preventDefault(); deleteSelected(); return }
+      if (layout === '3d' && !mod && !event.altKey) {
+        if (key === 'm') changeMode('move')
+        if (key === 'r') changeMode('rotate')
+        if (key === 'c') changeMode('connect')
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  if (!lib) {
-    return <div className="loading">{err || '加载元件库…'}</div>
-  }
+  if (!lib) return <main className="loading">{error || '正在加载元件库…'}</main>
 
-  // 新建空白方案：纳入撤销历史（误点可 Ctrl+Z 恢复），全部状态复位
-  function newBlank() {
-    pushHistory()
-    setNodes([]); setEdges([]); setResult(null)
-    setSelectedId(null); setSchemeName(''); setErr('')
-  }
+  const tubeCount = Object.keys(scene.routes).length
+  const status = scene.diagnostics.length ? `${scene.diagnostics.length} 项需检查` : '几何检查通过'
+  const tabs = layout === '3d' ? [['params', '属性'], ['checks', '检查'], ['bom', '材料'], ['results', '仿真']]
+    : [['params', '参数'], ['results', '仿真'], ['bom', '材料']]
 
-  return (
-    <div className="app">
-      <header className="topbar">
-        <h1>🚰 净水器设计器</h1>
-        <span className="muted">家用 RO · 稳态水力仿真 · DIY 配件库</span>
-        <div className="topbar-actions">
-          <button className="new-blank" title="新建空白方案（可 Ctrl+Z 恢复当前画布）"
-                  onClick={newBlank}>＋ 新建空白</button>
-          <button title="撤销 (Ctrl+Z)" onClick={undo}>↩</button>
-          <button title="重做 (Ctrl+Y)" onClick={redo}>↪</button>
-          <input className="scheme-input" placeholder="方案名…"
-                 value={schemeName}
-                 onChange={e => setSchemeName(e.target.value)} />
-          <span className="save-status" title="画布改动 2.5 秒后自动保存到当前方案名（不影响撤销）">
-            {saveNote || (schemeName.trim() ? '自动保存开启' : '')}
-          </span>
-          <button onClick={doSave} title="保存方案 (Ctrl+S)——同名覆盖，修改后保存即更新">保存</button>
-          <button className="danger" title="删除当前方案名对应的保存文件（不可恢复）"
-                  disabled={!schemeName.trim()} onClick={doDeleteCurrent}>🗑</button>
-          <select value="" onChange={e => e.target.value && doLoad(e.target.value)}>
-            <option value="">载入方案…</option>
-            {schemes.map(s => <option key={s.name} value={s.name}>
-              {s.name}（{s.saved_at}）</option>)}
-          </select>
-          <button onClick={doReport} disabled={busy}>导出 PDF 报告</button>
-        </div>
-      </header>
-
-      {err && <div className="err-banner" onClick={() => setErr('')}>{err}（点击关闭）</div>}
-
-      <div className="main">
-        <Palette lib={lib} onAdd={id => addComponent(id, null)} />
-
-        <div className="canvas-col">
-          <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy} />
-          <div className="canvas-wrap" ref={rfWrap}>
-            <ReactFlowProvider>
-              <Canvas
-                nodes={nodes} edges={edges}
-                setNodes={setNodes} setEdges={setEdges}
-                onDrop={addComponent} onConnect={onConnect}
-                onSelect={id => { setSelectedId(id); if (id) setRightTab('params') }}
-                result={result} showResult={showResult}
-                onDeleteNodes={pushHistory}
-              />
-            </ReactFlowProvider>
-            <label className="overlay-toggle">
-              <input type="checkbox" checked={showResult}
-                     onChange={e => setShowResult(e.target.checked)} />
-              画布上显示结果徽标
-            </label>
-          </div>
-        </div>
-
-        <aside className="rightbar">
-          <div className="rtabs">
-            {[['params', '参数'], ['results', '结果'], ['bom', 'BOM']].map(([t, label]) => (
-              <button key={t} className={rightTab === t ? 'active' : ''}
-                      onClick={() => setRightTab(t)}>{label}</button>
-            ))}
-          </div>
-          {rightTab === 'params' && selNodes.length > 1 && (
-            <div className="multi-panel">
-              <div className="insp-name">已选 {selNodes.length} 个元件</div>
-              <div className="insp-desc">整体拖动移动位置；Backspace 一次删除全部（可 Ctrl+Z 撤销）；Ctrl+点选可增减。</div>
-              <div className="insp-actions">
-                <button className="danger" onClick={deleteMulti}>删除选中（{selNodes.length}）</button>
-              </div>
-            </div>
-          )}
-          {rightTab === 'params' && selNodes.length <= 1 && (
-            <Inspector
-              compDef={selectedNode?.data.compDef}
-              params={selectedNode?.data.params}
-              onChange={updateSelectedParam}
-              onDelete={deleteSelected}
-              onDuplicate={duplicateSelected}
-            />
-          )}
-          {rightTab === 'results' && (
-            <Results result={result} graph={toGraphJson(nodes, edges)} lib={lib} nodes={nodes} />
-          )}
-          {rightTab === 'bom' && <Bom nodes={nodes} lib={lib} />}
-        </aside>
+  return <main className="app cad-app">
+    <header className="topbar cad-topbar">
+      <div className="cad-brand"><span aria-hidden="true">RO</span><h1>净水器设计器</h1></div>
+      <div className="cad-project-actions">
+        <button type="button" onClick={() => newProject(empty)}>新建</button>
+        <select aria-label="打开方案" value="" onChange={event => {
+          if (event.target.value === 'sample') newProject(makeSample(lib))
+          else if (event.target.value.startsWith('saved:')) doLoad(event.target.value.slice(6))
+        }}>
+          <option value="">打开方案</option>
+          <option value="sample">厨下 RO 参考方案</option>
+          {schemes.map(scheme => <option key={scheme.name} value={`saved:${scheme.name}`}>{scheme.name}</option>)}
+        </select>
+        <input className="scheme-input" aria-label="方案名称" placeholder="方案名称"
+          value={schemeName} onChange={event => { setSchemeName(event.target.value); setSaveNote('') }} />
+        <button type="button" className="cad-primary" onClick={doSave} title="保存方案 (Ctrl+S)">保存</button>
+        <span className="save-status" role="status">{saveNote}</span>
       </div>
+      <div className="cad-project-actions cad-file-tools">
+        <button type="button" onClick={doReport} disabled={busy}>导出 PDF</button>
+        <button type="button" className="danger" onClick={doDelete} disabled={!activeName}>删除方案</button>
+      </div>
+    </header>
+    {error && <div className="err-banner" role="alert"><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="关闭提示">×</button></div>}
+    <div className="main">
+      <Palette lib={lib} onAdd={type => addComponent(type)} />
+      <section className="canvas-col" aria-label="设计工作台">
+        <div className="cad-toolbar">
+          <div className="cad-tools" aria-label="工作台">
+            {[['3d', '三维装配'], ['2d', '原理图']].map(([kind, label]) => <button key={kind} type="button"
+              className={layout === kind ? 'active' : ''} onClick={() => {
+                activeLayout.current = kind
+                setLayout(kind); setTab('params'); select(null); setResult(null)
+              }}>{label}</button>)}
+          </div>
+          <div className="cad-tools" aria-label="编辑历史">
+            <button type="button" title="撤销 Ctrl+Z" aria-label="撤销" disabled={!past.current.length} onClick={() => restore(past, future)}>↶</button>
+            <button type="button" title="重做 Ctrl+Y" aria-label="重做" disabled={!future.current.length} onClick={() => restore(future, past)}>↷</button>
+          </div>
+          {layout === '3d' && <>
+            <div className="cad-tools" aria-label="装配工具">
+              {controls.map(([name, label]) => <button key={name} type="button" className={mode === name ? 'active' : ''}
+                onClick={() => changeMode(name)}>{label}</button>)}
+            </div>
+            <label className="cad-option"><input type="checkbox" checked={snap} onChange={event => setSnap(event.target.checked)} />吸附 5 mm</label>
+            <label className="cad-option"><input type="checkbox" checked={showFlow} onChange={event => setShowFlow(event.target.checked)} />流向</label>
+            <label className="cad-option"><input type="checkbox" checked={showWires} onChange={event => setShowWires(event.target.checked)} />电路</label>
+          </>}
+        </div>
+        {layout === '2d' ? <>
+          <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy} />
+          <div className="canvas-wrap"><ReactFlowProvider><Canvas
+            nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
+            onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
+            result={result} showResult onDeleteNodes={pushHistory} />
+          </ReactFlowProvider></div>
+        </> : <AssemblyViewport
+          scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}
+          snap={snap} showWires={showWires} showFlow={showFlow} workPoint={workPoint} view={view} onView={preset => setView({ preset })}
+          onSelect={select} onPort={onPort} onAdd={(type, point) => addComponent(type, point)}
+          onTransform={(id, position, rotation) => changePlacement(id, { position: position.map(decimal), rotation: rotation.map(decimal) })}
+          onWaypointMove={(index, position) => {
+            const settings = assembly.tubes[selectedRoute?.edge.id]
+            if (settings?.waypoints) changeSettings(selectedRoute.edge.id, { ...settings,
+              waypoints: settings.waypoints.map((point, i) => i === index ? position.map(decimal) : point),
+            })
+          }} />}
+        <footer className="cad-status">
+          <span>{layout === '2d' ? '原理图' : mode === 'connect'
+            ? firstPort ? `已选 ${scene.byId[firstPort.componentId]?.label} · ${firstPort.label}，请选择另一端口` : '依次点两个接口，自动布管'
+            : '拖动空白处旋转 · 右键拖动平移 · 滚轮缩放'}</span>
+          {layout === '3d' && <button type="button" className={scene.diagnostics.length ? 'warn' : ''} onClick={() => setTab('checks')}>
+            {nodes.length} 个元件 · {tubeCount} 根水管 · {status}
+          </button>}
+        </footer>
+      </section>
+      <aside className="rightbar cad-rightbar">
+        <div className="rtabs">{tabs.map(([name, label]) => <button key={name} type="button"
+          className={tab === name ? 'active' : ''} onClick={() => setTab(name)}>{label}</button>)}</div>
+        {tab === 'params' && (layout === '3d' ? <AssemblyPanel item={selectedItem} route={selectedRoute}
+          snapshot={scene} cabinet={assembly.cabinet}
+          obstructions={assembly.obstructions}
+          onObstruction={obstructions => commit(before => ({ ...before, assembly: { ...before.assembly, obstructions } }))}
+          onCabinet={(name, value) => commit(before => ({ ...before, assembly: { ...before.assembly, cabinet: { ...before.assembly.cabinet, [name]: value } } }))}
+          onPlacement={values => changePlacement(selectedNode.id, values)} onParam={updateParam}
+          onMove={() => changeMode('move')} onRotate={() => changeMode('rotate')}
+          onDuplicate={duplicateSelected} onDelete={deleteSelected}
+          settings={assembly.tubes[selectedRoute?.edge.id]} onTube={settings => changeSettings(selectedRoute.edge.id, settings)}
+          onChecks={() => setTab('checks')} workPoint={workPoint} onWorkPoint={setWorkPoint} />
+          : <Inspector compDef={selectedNode?.data.compDef} params={selectedNode?.data.params}
+            onChange={updateParam} onDelete={deleteSelected} onDuplicate={duplicateSelected} />)}
+        {tab === 'checks' && <AssemblyChecks scene={scene} onLocate={id => select({ kind: scene.byId[id] ? 'component' : 'tube', id })} />}
+        {tab === 'bom' && <Bom nodes={nodes} lib={lib} routes={layout === '3d' ? scene.routes : null}
+          onLocate={id => select({ kind: 'tube', id })} />}
+        {tab === 'results' && <div className="cad-simulation">
+          {layout === '3d' && <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy} assembly />}
+          <Results result={result} graph={analysisGraph} lib={lib} assembly={layout === '3d'} />
+        </div>}
+      </aside>
     </div>
-  )
+  </main>
 }

@@ -24,6 +24,7 @@ from scipy.optimize import root, least_squares
 # ---------- 物性常数（常温常压水，方案 2.0：当常数） ----------
 RHO = 1000.0        # kg/m^3
 MU = 1.002e-3      # Pa·s（20°C）
+GRAVITY = 9.80665  # m/s²
 
 PIPE_ID_M = {"2分": 0.0043, "3分": 0.0065}
 GPD2LMIN = 3.785 / 1440.0
@@ -230,8 +231,8 @@ class Network:
         self.jmap: dict = {}
         self.paths: list = []
         self.atm: int = None
-        self.regulator_elems: list = []
         self.warnings: list = []
+        self.errors: list = []
         self._build(graph, drive or {})
 
     def _junc(self, key: str) -> int:
@@ -255,6 +256,16 @@ class Network:
     @staticmethod
     def _pid(node_id: str, port: str) -> str:
         return f"{node_id}:{port}"
+
+    def _pressure_boundary(self, ji: int, pressure: float):
+        junction = self.junctions[ji]
+        if junction.is_boundary and not math.isclose(junction.p_fixed, pressure, abs_tol=1e-8):
+            ports = "、".join(f"{node}:{port}" for node, port in junction.members)
+            self.errors.append(f"同一水力连接点有不同的固定压力（{junction.p_fixed:g} 与 {pressure:g} bar）：{ports}。"
+                               "请用实际管路或有压降的元件分开两个边界。")
+            return
+        junction.is_boundary = True
+        junction.p_fixed = pressure
 
     def _build(self, graph: dict, drive: dict):
         comp_defs = {c["id"]: c for c in self.lib["components"]}
@@ -331,15 +342,13 @@ class Network:
             if e.model == "source_p":
                 j = e.junc_of_port.get("out")
                 if j is not None:
-                    self.junctions[j].is_boundary = True
-                    self.junctions[j].p_fixed = float(e.params.get("p_in", 2.5))
+                    self._pressure_boundary(j, float(e.params.get("p_in", 2.5)))
             elif e.model == "tank":
                 j = e.junc_of_port.get("in")
                 if j is None:
                     continue
                 if e.params.get("mode", "charging") == "charging":
-                    self.junctions[j].is_boundary = True
-                    self.junctions[j].p_fixed = float(e.params.get("p_now", 2.2))
+                    self._pressure_boundary(j, float(e.params.get("p_now", 2.2)))
 
         # 7) 流量路径
         for eid, e in self.elems.items():
@@ -365,9 +374,18 @@ class Network:
                 self.paths.append(Path(f"{eid}:chk", "check", jp["in"], jp["out"],
                                        {"c": c, "crack": float(p.get("crack_p", 0.05))}))
             elif e.model == "pipe":
-                d = PIPE_ID_M.get(p.get("size", "2分"), 0.0043)
+                diameter_mm = p.get("inner_diameter_mm")
+                d = (PIPE_ID_M.get(p.get("size", "2分"), 0.0043) if diameter_mm is None
+                     else float(diameter_mm) / 1000)
+                if not math.isfinite(d) or d <= 0:
+                    raise ValueError(f"管路 {eid} 的内径必须为正数")
+                length = float(p.get("length_m", 0.5))
+                elevation_mm = float(p.get("elevation_change_mm", 0))
+                if not math.isfinite(length) or length < 0 or not math.isfinite(elevation_mm):
+                    raise ValueError(f"管路 {eid} 的长度与高差必须为有效数值")
                 self.paths.append(Path(f"{eid}:pipe", "pipe", jp["in"], jp["out"],
-                                       {"d": d, "L": float(p.get("length_m", 0.5))}))
+                                       {"d": d, "L": length,
+                                        "elevation_bar": RHO * GRAVITY * elevation_mm / 1e8}))
             elif e.model == "pump":
                 if not p.get("on", True):
                     continue  # 泵断电：阻断
@@ -379,13 +397,17 @@ class Network:
                                        {"h0": h0, "k": k}))
             elif e.model == "regulator":
                 self.paths.append(Path(f"{eid}:reg", "reg_line", jp["in"], jp["out"],
-                                       {"k": float(p.get("k_local", 0.02))}))
-                self.regulator_elems.append(eid)
+                                       {"k": float(p.get("k_local", 0.02)),
+                                        "p_set": float(p.get("p_set", 3.0))}))
             elif e.model == "ro_mem":
                 gpd = float(p.get("gpd", 75))
                 p_test = float(p.get("p_test", 4.14))
+                test_tds = p.get("test_tds_ppm")
+                test_tds = TDS_TEST_REF if test_tds is None else float(test_tds)
+                if not math.isfinite(test_tds) or test_tds < 0:
+                    raise ValueError(f"RO 膜 {eid} 的额定测试进水 TDS 必须为非负数")
                 q_rated_lmin = gpd * GPD2LMIN
-                a_coef = q_rated_lmin / max(p_test - osmotic_bar(TDS_TEST_REF), 0.5)
+                a_coef = q_rated_lmin / max(p_test - osmotic_bar(test_tds), 0.5)
                 self.paths.append(Path(f"{eid}:perm", "ro_perm", jp["in"], jp["perm"],
                                        {"a": a_coef, "rej": float(p.get("rejection", 97)) / 100.0}))
                 self.paths.append(Path(f"{eid}:chan", "ro_channel", jp["in"], jp["conc"],
@@ -415,6 +437,33 @@ def dp_pipe_of_q(q_abs_lmin: float, d: float, L: float) -> float:
     return f * (L / d) * RHO * v * v / 2.0 / 1e5
 
 
+def _membrane_feed_tds(net: Network, default: float) -> dict:
+    feeds = [(e.junc_of_port["out"], float(e.params.get("tds_in", default)))
+             for e in net.elems.values() if e.model == "source_p"]
+    adjacent = {}
+    for path in net.paths:
+        if path.kind == "ro_perm" or net.atm in (path.j_from, path.j_to):
+            continue
+        adjacent.setdefault(path.j_from, []).append(path.j_to)
+        adjacent.setdefault(path.j_to, []).append(path.j_from)
+
+    by_path = {}
+    for path in net.paths:
+        if path.kind != "ro_perm":
+            continue
+        visited = {path.j_from}
+        pending = [path.j_from]
+        while pending:
+            for j in adjacent.get(pending.pop(), []):
+                if j not in visited:
+                    visited.add(j)
+                    pending.append(j)
+        # 只使用膜进水侧连通的进水边界。多进水源采用保守的较高渗透压参考值。
+        values = {tds for j, tds in feeds if j in visited}
+        by_path[path.id] = (max(values, default=default), len(values) > 1)
+    return by_path
+
+
 # ============================================================
 # 单次水力求解（给定驱动状态）
 # ============================================================
@@ -423,27 +472,27 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     """返回 (result, internals)。internals=None 表示求解失败。"""
     net = Network(graph, lib, drive)
     warn = list(net.warnings)
+    if net.errors:
+        return _err(" ".join(net.errors), warn), None
 
     used = set()
     for pa in net.paths:
         used.add(pa.j_from)
         used.add(pa.j_to)
-    live = sorted(i for i in range(len(net.junctions))
-                  if i != net.atm and (i in used or net.junctions[i].is_boundary))
-    live = [i for i in live if i in used]
+    live = [i for i, j in enumerate(net.junctions) if i != net.atm
+            and (i in used or (j.is_boundary and len(j.members) > 1))]
 
     if not any(net.junctions[i].is_boundary for i in live):
         return _err("网络中没有进水源或水路完全断开（请添加「进水三通球阀」并用连线接入水路）", warn), None
 
     # 无流动工况：静压传播（无压降），仍产出完整结果与压力场
     if not net.paths:
-        p_src = next((net.junctions[i].p_fixed for i in live if net.junctions[i].is_boundary), 0.0)
-        p = np.array([j.p_fixed if j.is_boundary else p_src for j in net.junctions])
+        p = np.array([j.p_fixed if j.is_boundary else np.nan for j in net.junctions])
         q_vals = np.zeros(0)
         tds_map = _propagate_tds(net, p, q_vals, live)
         summary = _summary(net, p, q_vals, tds_map)
         res = {"ok": True,
-               "warnings": warn + ["当前工况无流动（如泵断电/龙头关闭且压力桶断开）：全网静压，流量=0"],
+               "warnings": warn + ["当前工况无流动：进水源相连的管段保持静压，隔离区压力未知"],
                "checks": _checks(net, p, summary), "nodes": _nodes_out(net, live, p, tds_map),
                "elements": [], "summary": summary, "residual_max": 0.0}
         return res, {"net": net, "p": p, "live": live, "q_vals": q_vals, "frozen_j": set()}
@@ -453,10 +502,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     # 2) 止逆阀"反向关死"是解相关的（桶压顶住才关）：解出后检测到反向关死
     #    → 删路径 → 重新分量分析 → 重解，直到稳定。
     frozen_j = set()
-    src_tds = tds_in_default
-    for eid, e in net.elems.items():
-        if e.comp_id == "inlet":
-            src_tds = float(e.params.get("tds_in", tds_in_default))
+    feed_tds_by_path = {}
 
     def smooth_plus(v: float, eps: float) -> float:
         return 0.5 * (v + math.sqrt(v * v + eps * eps))
@@ -464,33 +510,47 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     def dp_model(pa: Path, q: float, eps: float) -> float:
         pr, k = pa.params, pa.kind
         qp = smooth_plus(q, eps)
-        if k in ("kq2", "reg_line"):
+        if k == "kq2":
             return pr["k"] * q * abs(q)
         if k == "orifice":
             return (qp / pr["c"]) ** 2
-        if k == "check":
-            return pr["crack"] + (qp / pr["c"]) ** 2
         if k == "pump":
             return -(pr["h0"] - pr["k"] * qp * qp)
         if k == "ro_perm":
-            return osmotic_bar(src_tds) + q / pr["a"]
+            return osmotic_bar(feed_tds_by_path[pa.id][0]) + q / pr["a"]
         if k == "ro_channel":
             return pr["kd"] * q
         if k == "pipe":
             s = 1.0 if q >= 0 else -1.0
-            return s * dp_pipe_of_q(abs(q), pr["d"], pr["L"])
+            return s * dp_pipe_of_q(abs(q), pr["d"], pr["L"]) + pr["elevation_bar"]
         raise ValueError(k)
+
+    def path_residual(pa: Path, q: float, p, eps: float) -> float:
+        dp_actual = p[pa.j_from] - p[pa.j_to]
+        if pa.kind == "check":
+            # 正向时使用开启压差加流阻，关闭时 Q=0 且压差低于开启值。
+            pressure_slack = pa.params["crack"] + (max(q, 0.0) / pa.params["c"]) ** 2 - dp_actual
+            return min(q, pressure_slack)
+        if pa.kind == "reg_line":
+            # 正向出口取设定压力与全开能达到的压力中的较低值。
+            # 另有压力源抬高下游压力时关阀，保留下游自身的边界条件。
+            flow_slack = pa.params["k"] * max(q, 0.0) ** 2 - dp_actual
+            setting_slack = p[pa.j_to] - pa.params["p_set"]
+            return min(q, max(flow_slack, setting_slack))
+        return dp_model(pa, q, eps) - dp_actual
 
     def analyze_components():
         """返回 (frozen_j, frozen_paths)：无真源连通分量及其路径"""
         adj = {}
         for qi, pa in enumerate(net.paths):
+            if net.atm in (pa.j_from, pa.j_to):
+                continue  # 各出口共享大气压力边界，不代表出口之间有水力连通
             adj.setdefault(pa.j_from, []).append(pa.j_to)
             adj.setdefault(pa.j_to, []).append(pa.j_from)
 
         def is_true_source(ji):
             j = net.junctions[ji]
-            return j.is_boundary and j.p_fixed > 1e-9
+            return j.is_boundary
 
         comp_of, comp_has_b = {}, {}
         ncomp = 0
@@ -517,44 +577,51 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     def solve_core():
         """对当前 net.paths 求解，返回 (p, q_vals, err, hard_res)"""
         live_active = [ji for ji in live if ji not in frozen_j]
-        jidx = {ji: n for n, ji in enumerate(live_active)}
-        n_p, n_q = len(live_active), len(net.paths)
+        p_fixed = np.full(len(net.junctions), np.nan)
+        for ji in [*live_active, net.atm]:
+            if net.junctions[ji].is_boundary:
+                p_fixed[ji] = net.junctions[ji].p_fixed
+        unknowns = [ji for ji in live_active if not net.junctions[ji].is_boundary]
+        jidx = {ji: n for n, ji in enumerate(unknowns)}
+        n_p, n_q = len(jidx), len(net.paths)
+        if n_p + n_q == 0:
+            return p_fixed, np.zeros(0), None, 0.0
         x0 = np.zeros(n_p + n_q)
         hops = _bfs_hops(net, live_active)
         src_j = [i for i in live_active if net.junctions[i].is_boundary]
         p_src = net.junctions[src_j[0]].p_fixed if src_j else 2.5
-        for ji in live_active:
-            n = jidx[ji]
-            x0[n] = net.junctions[ji].p_fixed if net.junctions[ji].is_boundary \
-                else max(p_src * (1.0 - 0.10 * hops.get(ji, 6)), 0.05)
+        for ji, n in jidx.items():
+            x0[n] = max(p_src * (1.0 - 0.10 * hops.get(ji, 6)), 0.05)
         for qi, pa in enumerate(net.paths):
             if pa.kind == "pump":
                 x0[n_p + qi] = 0.5
             elif pa.kind in ("orifice", "ro_perm", "ro_channel"):
                 x0[n_p + qi] = 0.2
+            elif pa.kind == "reg_line":
+                if pa.j_to in jidx:
+                    pin = p_fixed[pa.j_from] if pa.j_from not in jidx else x0[jidx[pa.j_from]]
+                    x0[jidx[pa.j_to]] = min(pin, pa.params["p_set"])
             else:
                 x0[n_p + qi] = 0.1
 
-        def residual(x: np.ndarray, eps: float = 0.0) -> np.ndarray:
-            p = np.empty(len(net.junctions))
+        def pressures(x: np.ndarray) -> np.ndarray:
+            p = p_fixed.copy()
             for ji, n in jidx.items():
                 p[ji] = x[n]
-            p[net.atm] = 0.0
-            for ji in live_active:
-                if net.junctions[ji].is_boundary:
-                    p[ji] = net.junctions[ji].p_fixed
+            return p
+
+        def residual(x: np.ndarray, eps: float = 0.0) -> np.ndarray:
+            p = pressures(x)
             r = np.zeros(n_p + n_q)
             accum = np.zeros(len(net.junctions))
             for qi, pa in enumerate(net.paths):
                 q = x[n_p + qi]
                 accum[pa.j_from] -= q
                 accum[pa.j_to] += q
-            for n, ji in enumerate(live_active):
-                if not net.junctions[ji].is_boundary:
-                    r[n] = accum[ji]
+            for ji, n in jidx.items():
+                r[n] = accum[ji]
             for qi, pa in enumerate(net.paths):
-                dp_actual = p[pa.j_from] - p[pa.j_to]
-                r[n_p + qi] = dp_model(pa, float(x[n_p + qi]), eps) - dp_actual
+                r[n_p + qi] = path_residual(pa, float(x[n_p + qi]), p, eps)
             return r
 
         sol = least_squares(lambda xx: residual(xx, eps=5e-2), x0, method="trf",
@@ -574,30 +641,27 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
                 if hard_res > 1e-4:
                     return None, None, f"求解未收敛（残差 {hard_res:.2e}）。常见原因：水路有断点、缺少出口（龙头/废水阀/压力桶都没开）、所有阀都关死", None
                 warn.append("经 least_squares 兜底收敛")
-        p = np.empty(len(net.junctions))
-        for ji, n in jidx.items():
-            p[ji] = x[n]
-        p[net.atm] = 0.0
-        return p, x[n_p:], None, hard_res
+        return pressures(x), x[n_p:], None, hard_res
 
     last_hard_res = 0.0
-    for _attempt in range(4):
+    while True:
         frozen_j, frozen_paths = analyze_components()
         if frozen_paths:
             warn.append(f"检测到无源死水区（泵断电/阀门隔离后的封闭水段）：{len(frozen_paths)} 条路径无流动，"
                         "该区段压力不确定（N/A）。这是稳态仿真的固有局限，动态过程属二期")
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in frozen_paths]
             continue
+        feed_tds_by_path = _membrane_feed_tds(net, tds_in_default)
         p, q_vals, err, last_hard_res = solve_core()
         if err:
             return _err(err, warn), None
-        # 检测应关死的止逆阀：显著倒流（负流量=模型松弛假象）或压差低于开启压力
+        # 移除已关闭的止逆阀后重新识别被隔离的水段，避免输出无解的残留压力。
         newly_closed = []
         for qi, pa in enumerate(net.paths):
             if pa.kind != "check":
                 continue
             dp = p[pa.j_from] - p[pa.j_to]
-            if q_vals[qi] < -1e-6 or (abs(q_vals[qi]) <= 1e-6 and dp < pa.params["crack"] - 1e-9):
+            if abs(q_vals[qi]) <= 1e-6 and dp <= pa.params["crack"] + 1e-8:
                 newly_closed.append(qi)
         if newly_closed:
             closed_names = "、".join(
@@ -607,7 +671,8 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in set(newly_closed)]
             continue
         break
-
+    if any(multiple for _, multiple in feed_tds_by_path.values()):
+        warn.append("膜进水侧连通多个不同 TDS 的进水源，渗透压采用其中较高 TDS 估算。")
     live_active = [ji for ji in live if ji not in frozen_j]
 
     tds_map = _propagate_tds(net, p, q_vals, live_active)
@@ -651,6 +716,7 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
 
     # ---------- 水-电耦合定点迭代 ----------
     hp_closed, lp_closed = {}, {}
+    contact_memory = {"high_switch": hp_closed, "low_switch": lp_closed}
     pump_e, inlet_e, flush_e = {}, {}, {}   # elem_id -> bool（电路驱动）
     last_sig = None
     res, internals, elec = None, None, None
@@ -675,6 +741,11 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
         frozen_j = internals.get("frozen_j", set())
         live_set = set(internals.get("live", []))
         for eid, e in internals["net"].elems.items():
+            contacts_at_switch = contact_memory.get(e.comp_id)
+            if contacts_at_switch is None:
+                continue
+            # 即使初次求解已隔离，仍应使用设定触点记忆，而非默认闭合。
+            prev = contacts_at_switch.setdefault(eid, e.params.get("contact_now") != "open")
             j = e.junc_of_port.get("in")
             if j is None or j in frozen_j or j not in live_set:
                 continue
@@ -682,11 +753,6 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
             if e.comp_id == "high_switch":
                 p_off = float(e.params.get("p_off", 2.5))
                 p_on = float(e.params.get("p_on", 2.0))
-                if eid not in hp_closed:
-                    # 初始记忆：显式工况参数（停机冲洗=断开）优先；带内默认制水中
-                    cn = e.params.get("contact_now", "closed")
-                    hp_closed[eid] = (cn != "open")
-                prev = hp_closed[eid]
                 if p_val >= p_off:
                     hp_closed[eid] = False
                 elif p_val <= p_on:
@@ -696,10 +762,6 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
             elif e.comp_id == "low_switch":
                 p_off = float(e.params.get("p_off", 0.5))
                 p_on = float(e.params.get("p_on", 0.8))
-                if eid not in lp_closed:
-                    cn = e.params.get("contact_now", "closed")
-                    lp_closed[eid] = (cn != "open")
-                prev = lp_closed[eid]
                 if p_val <= p_off:
                     lp_closed[eid] = False
                 elif p_val >= p_on:
@@ -771,14 +833,14 @@ def _build_control_result(mode, elec, net, p, graph, lib, hp=None, lp=None,
 
     # 开关触点状态表
     if internals:
-        frozen_j = internals.get("frozen_j", set())
+        live = set(internals["live"])
         for eid, e in internals["net"].elems.items():
             if e.comp_id in ("high_switch", "low_switch"):
                 j = e.junc_of_port.get("in")
                 closed = (hp or {}).get(eid, True) if e.comp_id == "high_switch" else (lp or {}).get(eid, True)
                 p_off = float(e.params.get("p_off", 2.5 if e.comp_id == "high_switch" else 0.5))
                 p_on = float(e.params.get("p_on", 2.0 if e.comp_id == "high_switch" else 0.8))
-                pv = None if (j is None or j in frozen_j) else round(float(internals["p"][j]), 3)
+                pv = round(float(internals["p"][j]), 3) if j in live else None
                 out["switches"].append({
                     "id": eid, "name": e.name, "contact": bool(closed),
                     "pressure_bar": pv, "p_off": p_off, "p_on": p_on,
@@ -855,20 +917,26 @@ def _propagate_tds(net: Network, p, q_vals, live) -> dict:
             removal_of_path[qi] = float(cdef.get("tds_removal", 0.0)) if cdef else 0.0
 
     fixed_src = {}
+    net_flow = np.zeros(len(net.junctions))
+    for path, q in zip(net.paths, q_vals, strict=True):
+        net_flow[path.j_from] -= q
+        net_flow[path.j_to] += q
+    tank_sources = {}
     for eid, e in net.elems.items():
         if e.comp_id == "inlet":
             j = e.junc_of_port.get("out")
             if j is not None:
                 fixed_src[j] = float(e.params.get("tds_in", 300.0))
         elif e.comp_id == "tank" and e.params.get("mode", "charging") == "charging":
-            # 桶内是存储水体：放水时流出水的 TDS = 桶内水 TDS（不靠流入传播）
+            # 桶只在净放水时向该接点提供桶内水；正在充桶时接点 TDS 由进流水决定。
             j = e.junc_of_port.get("in")
-            if j is not None:
-                fixed_src.setdefault(j, float(e.params.get("tds_tank", 12.0)))
+            if j is not None and net_flow[j] < -1e-9:
+                tank_sources[j] = (-net_flow[j], float(e.params.get("tds_tank", 12.0)))
 
     est = {ji: fixed_src.get(ji) for ji in live}   # None = 未知（不回退 300）
     for _ in range(300):
-        aq, aqt = {}, {}
+        aq = {j: flow for j, (flow, _) in tank_sources.items()}
+        aqt = {j: flow * tds for j, (flow, tds) in tank_sources.items()}
         for qi, pa in enumerate(net.paths):
             q = q_vals[qi]
             if abs(q) <= 1e-12:
@@ -890,8 +958,8 @@ def _propagate_tds(net: Network, p, q_vals, live) -> dict:
                     if pb.id.split(":")[0] == eid and pb.kind == "ro_perm":
                         qp = q_vals[qj]
                 qc = max(q, 1e-9)
-                q_in_mem = qp + qc
-                t_out = max((q_in_mem * t_src - qp * tp) / qc, 0.0)
+                # 反渗时产水回流已在进膜节点混合，由浓水通道带走。
+                t_out = t_src + max(qp, 0.0) * (t_src - tp) / qc
             else:
                 t_out = t_src * (1.0 - rej)
             aq[dst_j] = aq.get(dst_j, 0.0) + abs(q)
@@ -970,7 +1038,9 @@ def _summary(net: Network, p, q_vals, tds_map) -> dict:
         if e and e.comp_id == "ro_mem":
             if pa.kind == "ro_perm":
                 perm_q += q_vals[qi]
-                perm_tds = tds_map.get(pa.j_to)
+                feed_tds = tds_map.get(pa.j_from)
+                if q_vals[qi] > 1e-9 and feed_tds is not None:
+                    perm_tds = feed_tds * (1.0 - pa.params["rej"])
             elif pa.kind == "ro_channel":
                 conc_q += q_vals[qi]
                 conc_tds = tds_map.get(pa.j_to)
@@ -990,20 +1060,26 @@ def _summary(net: Network, p, q_vals, tds_map) -> dict:
         "conc_flow_lmin": round(conc_q, 4),
         "faucet_flow_lmin": round(faucet_q, 4),
         "recovery_pct": round(recovery, 1),
-        "waste_ratio": round(waste_ratio, 2) if waste_ratio else None,
+        "waste_ratio": round(waste_ratio, 2) if waste_ratio is not None else None,
         "perm_tds_ppm": round(float(perm_tds), 1) if perm_tds is not None else None,
         "conc_tds_ppm": round(float(conc_tds), 1) if conc_tds is not None else None,
         "pump_dp_bar": round(pump_dp, 3) if pump_dp is not None else None,
         "pump_q_lmin": round(pump_q, 4) if pump_q is not None else None,
         "pump_running": pump_on,
         "mem_in_p_bar": round(mem_in_p, 3) if mem_in_p is not None else None,
-        "_conc_q_raw": conc_q,
+        "_conc_q_raw": float(conc_q),
     }
 
 
 def _checks(net: Network, p, summary) -> list:
     checks = []
     for eid, e in net.elems.items():
+        if e.comp_id in ("high_switch", "low_switch"):
+            j = e.junc_of_port.get("in")
+            if j is None or not math.isfinite(p[j]):
+                checks.append({"element": eid, "name": e.name, "detail": "压力未知",
+                               "state": "无可计算的连接压力，无法判断触点状态", "triggered": False})
+                continue
         if e.comp_id == "high_switch":
             j = e.junc_of_port.get("in")
             if j is not None:
@@ -1024,22 +1100,28 @@ def _checks(net: Network, p, summary) -> list:
                                "detail": f"位置压力 {pv:.2f} bar / 断开值 {thr} bar",
                                "state": "低于断开值（缺水保护，泵断电）" if trig else "正常（进水充足）",
                                "triggered": bool(trig)})
-    mem_p = summary.get("mem_in_p_bar")
-    if mem_p is not None:
-        if mem_p < 3.0:
-            checks.append({"element": "-", "name": "膜进水压力",
-                           "detail": f"{mem_p:.2f} bar（75G 标定工况 4.14 bar）",
-                           "state": "偏低：产水量会明显低于额定，检查泵供电/前置滤芯堵塞", "triggered": True})
-        elif mem_p > 8.5:
-            checks.append({"element": "-", "name": "膜进水压力",
-                           "detail": f"{mem_p:.2f} bar",
-                           "state": "偏高：超出家用膜常见范围（<8.5 bar），检查泵参数", "triggered": True})
-    rec = summary.get("recovery_pct") or 0.0
-    if (summary.get("perm_flow_lmin") or 0) > 1e-6 and (summary.get("_conc_q_raw") or 0) > 1e-6:
-        if rec > 45:
-            checks.append({"element": "-", "name": "回收率", "detail": f"{rec:.1f}%",
-                           "state": "偏高：浓水比过小，膜易结垢（家用常见 33%~50%）", "triggered": True})
-        elif rec < 12:
-            checks.append({"element": "-", "name": "回收率", "detail": f"{rec:.1f}%",
-                           "state": "偏低：废水浪费，可调小废水比阀开度", "triggered": True})
+        elif e.comp_id == "ro_mem":
+            ji = e.junc_of_port["in"]
+            if not math.isfinite(p[ji]):
+                continue
+            feed_pressure = float(p[ji])
+            rated_test_pressure = float(e.params.get("p_test", 4.14))
+            pressure_limit = e.params.get("p_max_bar")
+            detail = f"进水 {feed_pressure:.2f} bar / 额定测试 {rated_test_pressure:g} bar"
+            if isinstance(pressure_limit, (int, float)) and math.isfinite(pressure_limit) and pressure_limit > 0:
+                exceeds = feed_pressure > pressure_limit
+                checks.append({"element": eid, "name": "膜进水压力",
+                               "detail": f"{detail} / 输入上限 {pressure_limit:g} bar",
+                               "state": "超过所输入的膜压力上限" if exceeds else "在所输入的膜压力上限内",
+                               "triggered": exceeds})
+            else:
+                checks.append({"element": eid, "name": "膜进水压力", "detail": detail,
+                               "state": "额定测试压力用于估算通量，使用上限请查所选膜的规格书", "triggered": False})
+    if (summary.get("perm_flow_lmin") or 0) > 1e-6:
+        no_concentrate = (summary.get("_conc_q_raw") or 0) <= 1e-6
+        checks.append({"element": "-", "name": "回收率",
+                       "detail": f"{summary['recovery_pct']:.1f}%",
+                       "state": "产水时无有效浓水流出，请检查浓水出口和阀门，再使用产水结果"
+                       if no_concentrate else "按实际膜型号、进水水质和厂家规定复核设计回收率",
+                       "triggered": bool(no_concentrate)})
     return checks

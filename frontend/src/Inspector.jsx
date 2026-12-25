@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { CompIcon } from './icons.jsx'
 
 function Field({ def, value, onChange }) {
@@ -45,13 +45,30 @@ function Field({ def, value, onChange }) {
   return (
     <label className="field">
       <span className="field-label">{def.label}{def.unit && <i className="unit"> {def.unit}</i>}</span>
-      <input type="number" step="any"
-             value={value ?? ''}
-             min={def.min} max={def.max}
-             onChange={e => onChange(e.target.value === '' ? '' : parseFloat(e.target.value))} />
+      <NumericParam def={def} value={value} onChange={onChange} />
       {def.desc && <span className="field-desc">{def.desc}</span>}
     </label>
   )
+}
+
+function NumericParam({ def, value, onChange }) {
+  const current = String(value)
+  const [text, setText] = useState(current)
+  useEffect(() => { setText(current) }, [current])
+  return <input type="number" step="any" value={text} min={def.min} max={def.max}
+    onChange={event => setText(event.target.value)}
+    onBlur={event => {
+      const number = event.target.valueAsNumber
+      if (!event.target.validity.valid || !Number.isFinite(number)) setText(current)
+      else if (number !== value) onChange(number)
+    }}
+    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+}
+
+export function ParameterFields({ compDef, params, onChange }) {
+  return compDef.params.map(def => <Field key={def.key} def={def}
+    value={params[def.key] === '' ? def.default : params[def.key] ?? def.default}
+    onChange={value => onChange(def.key, value)} />)
 }
 
 export default function Inspector({ compDef, params, onChange, onDelete, onDuplicate }) {
@@ -72,10 +89,7 @@ export default function Inspector({ compDef, params, onChange, onDelete, onDupli
           {compDef.desc && <div className="insp-desc">{compDef.desc}</div>}
         </div>
       </div>
-      {compDef.params.map(p => (
-        <Field key={p.key} def={p} value={params[p.key]}
-               onChange={v => onChange(p.key, v)} />
-      ))}
+      <ParameterFields compDef={compDef} params={params} onChange={onChange} />
       {compDef.bom && (
         <div className="bom-note">
           <b>BOM：</b>{compDef.bom.item} · 约 ¥{compDef.bom.unit_price}

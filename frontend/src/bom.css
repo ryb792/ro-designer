@@ -1,0 +1,11 @@
+.bom h2 { margin: 0 0 8px; font-size: 15px; line-height: 1.4; }
+.bom-cut-list { margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.bom-cut-list .cad-section-title { align-items: center; }
+.bom-cut-list .cad-section-title h2 { margin: 0; }
+.bom-cut-list .cad-section-title button { white-space: nowrap; }
+.bom-cut-details summary { cursor: pointer; color: #24557e; }
+.bom-cut-details ol { list-style: none; padding: 0; margin: 7px 0 0; }
+.bom-cut-details li { padding: 6px; border-bottom: 1px solid var(--border); font-size: 11px; overflow-wrap: anywhere; }
+.bom-cut-details li > div { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.bom-cut-details li > div button { padding: 0; border-color: transparent; color: #24557e; background: transparent; }
+.bom-cut-details small { display: block; margin-top: 3px; color: var(--muted); }
