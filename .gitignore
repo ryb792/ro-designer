@@ -1,0 +1,17 @@
+# 依赖（clone 后 npm install；backend/static 为预构建产物，已入库）
+frontend/node_modules/
+**/__pycache__/
+*.pyc
+
+# 用户方案数据（个人设计，不入库；目录结构通过 backend/data/schemes/.gitkeep 保留）
+backend/data/schemes/*.json
+
+# 测试产物
+tests/*.pdf
+tests/*.png
+
+# 本地调试产物
+.playwright-cli/
+*.png
+!docs/*.png
+*.log

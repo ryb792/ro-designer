@@ -1,0 +1,1836 @@
+{
+  "version": "1.0",
+  "updated": "2026-12-23",
+  "price_note": "价格为 2026-12 查询的什么值得买 DIY 净水器教程 / 京东选购指南 / 1688·淘宝通用行情，仅作预算参考。字段 source 标注出处。",
+  "categories": [
+    {
+      "id": "boundary",
+      "name": "进水与边界",
+      "color": "#2e7d32"
+    },
+    {
+      "id": "filter",
+      "name": "滤芯滤瓶",
+      "color": "#1565c0"
+    },
+    {
+      "id": "ro",
+      "name": "RO 反渗透",
+      "color": "#6a1b9a"
+    },
+    {
+      "id": "pump_valve",
+      "name": "泵与阀",
+      "color": "#c62828"
+    },
+    {
+      "id": "fitting",
+      "name": "管件接头",
+      "color": "#ef6c00"
+    },
+    {
+      "id": "storage",
+      "name": "储水与终端",
+      "color": "#00838f"
+    },
+    {
+      "id": "electric",
+      "name": "电气附件",
+      "color": "#5d4037"
+    }
+  ],
+  "components": [
+    {
+      "id": "inlet",
+      "name": "进水三通球阀",
+      "category": "boundary",
+      "model": "source_p",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "装在自来水角阀处引出净水器进水，4分转2分/3分。仿真的定压水源。",
+      "ports": [
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "p_in",
+          "label": "进水压力",
+          "unit": "bar",
+          "default": 2.5,
+          "min": 0.5,
+          "max": 6.0,
+          "desc": "市政自来水典型 1.5~3 bar（表压），高层/高峰可能低于 1.5"
+        },
+        {
+          "key": "tds_in",
+          "label": "进水 TDS",
+          "unit": "ppm",
+          "default": 300,
+          "min": 20,
+          "max": 1500,
+          "desc": "用 TDS 笔实测填入"
+        }
+      ],
+      "bom": {
+        "item": "进水三通球阀 4分转3分（纯铜）",
+        "qty_mode": "per_unit",
+        "unit_price": 6,
+        "source": "smzdm DIY 专栏（5.9 元）+ 1688 行情 2026-12"
+      }
+    },
+    {
+      "id": "regulator",
+      "name": "稳压阀（减压阀）",
+      "category": "boundary",
+      "model": "regulator",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "把进水压力钳制在设定值以内，防水锤冲击滤芯与膜。可选件。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "p_set",
+          "label": "设定出口压力",
+          "unit": "bar",
+          "default": 3.0,
+          "min": 1.0,
+          "max": 5.0
+        },
+        {
+          "key": "k_local",
+          "label": "自身流阻系数",
+          "unit": "bar/(L/min)^2",
+          "default": 0.02,
+          "min": 0.0,
+          "max": 0.2
+        }
+      ],
+      "bom": {
+        "item": "净水器减压阀 2分/3分",
+        "qty_mode": "per_unit",
+        "unit_price": 20,
+        "source": "smzdm DIY 专栏（19.8 元）2026-12"
+      }
+    },
+    {
+      "id": "pp",
+      "name": "PP 棉滤芯（10寸滤瓶）",
+      "category": "filter",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "cartridge",
+      "desc": "第一级粗滤，拦泥沙铁锈，精度 5μm 或 1μm。不脱盐。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 2.5,
+          "min": 0.5,
+          "max": 8
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（新芯）",
+          "unit": "bar",
+          "default": 0.15,
+          "min": 0.02,
+          "max": 0.8,
+          "desc": "新滤芯在标定流量下的压降"
+        },
+        {
+          "key": "clog",
+          "label": "堵塞度",
+          "unit": "0~1",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 1.0,
+          "desc": "0=新芯，1=寿命末期；测试堵塞后系统表现用"
+        }
+      ],
+      "tds_removal": 0.0,
+      "bom": {
+        "item": "10寸PP棉滤芯 + 铜牙滤瓶",
+        "qty_mode": "per_unit",
+        "unit_price": 23,
+        "source": "smzdm 250元DIY（滤芯2元）+ 京东行情（滤瓶15~25元）2026-12"
+      }
+    },
+    {
+      "id": "udf",
+      "name": "颗粒活性炭 UDF（10寸滤瓶）",
+      "category": "filter",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "cartridge",
+      "desc": "第二级，吸附余氯异色异味。不脱盐（TDS 不变），脱的是余氯/有机物。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 2.5,
+          "min": 0.5,
+          "max": 8
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（新芯）",
+          "unit": "bar",
+          "default": 0.2,
+          "min": 0.02,
+          "max": 0.8
+        },
+        {
+          "key": "clog",
+          "label": "堵塞度",
+          "unit": "0~1",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 1.0
+        }
+      ],
+      "tds_removal": 0.0,
+      "bom": {
+        "item": "10寸UDF颗粒炭滤芯 + 滤瓶",
+        "qty_mode": "per_unit",
+        "unit_price": 26,
+        "source": "smzdm DIY 专栏（滤芯几元）+ 京东行情 2026-12"
+      }
+    },
+    {
+      "id": "cto",
+      "name": "压缩活性炭 CTO（10寸滤瓶）",
+      "category": "filter",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "cartridge",
+      "desc": "第三级，烧结炭棒，拦炭粉并二次吸附。RO 膜前的最后一道。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 2.5,
+          "min": 0.5,
+          "max": 8
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（新芯）",
+          "unit": "bar",
+          "default": 0.25,
+          "min": 0.05,
+          "max": 1.0
+        },
+        {
+          "key": "clog",
+          "label": "堵塞度",
+          "unit": "0~1",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 1.0
+        }
+      ],
+      "tds_removal": 0.0,
+      "bom": {
+        "item": "10寸CTO压缩炭滤芯 + 滤瓶",
+        "qty_mode": "per_unit",
+        "unit_price": 26,
+        "source": "smzdm DIY 专栏 + 京东行情 2026-12"
+      }
+    },
+    {
+      "id": "uf",
+      "name": "超滤膜 UF（可选前置）",
+      "category": "filter",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "cartridge",
+      "desc": "10寸平口超滤，拦细菌胶体，有人用作 RO 前置护膜。不脱盐。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 2.5,
+          "min": 0.5,
+          "max": 8
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（新芯）",
+          "unit": "bar",
+          "default": 0.3,
+          "min": 0.05,
+          "max": 1.0
+        },
+        {
+          "key": "clog",
+          "label": "堵塞度",
+          "unit": "0~1",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 1.0
+        }
+      ],
+      "tds_removal": 0.0,
+      "bom": {
+        "item": "10寸平口超滤膜",
+        "qty_mode": "per_unit",
+        "unit_price": 17,
+        "source": "smzdm 250元DIY（17 元）2026-12"
+      }
+    },
+    {
+      "id": "t33",
+      "name": "后置活性炭 T33（一体快接）",
+      "category": "filter",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "cartridge",
+      "desc": "第五级改善口感，一体快接无滤瓶。小流量设计。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 1.0,
+          "min": 0.3,
+          "max": 3
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（新芯）",
+          "unit": "bar",
+          "default": 0.15,
+          "min": 0.02,
+          "max": 0.6
+        },
+        {
+          "key": "clog",
+          "label": "堵塞度",
+          "unit": "0~1",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 1.0
+        }
+      ],
+      "tds_removal": 0.0,
+      "bom": {
+        "item": "T33后置活性炭滤芯（一体）",
+        "qty_mode": "per_unit",
+        "unit_price": 10,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "ro_mem",
+      "name": "RO 反渗透膜",
+      "category": "ro",
+      "model": "ro_mem",
+      "hydro": true,
+      "icon": "membrane",
+      "desc": "三端口：进水 / 纯水(perm) / 浓水(conc)。产水量按额定通量标定的渗透方程计算，浓水侧由下游废水阀决定。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "进水",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "perm",
+          "label": "纯水",
+          "side": "right",
+          "dir": "out"
+        },
+        {
+          "id": "conc",
+          "label": "浓水",
+          "side": "bottom",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "gpd",
+          "label": "额定通量",
+          "unit": "GPD",
+          "default": 75,
+          "min": 50,
+          "max": 1200,
+          "options": [
+            {
+              "value": 50,
+              "label": "50G（1812膜壳）"
+            },
+            {
+              "value": 75,
+              "label": "75G（1812膜壳）"
+            },
+            {
+              "value": 100,
+              "label": "100G（1812膜壳）"
+            },
+            {
+              "value": 400,
+              "label": "400G（3012/3013膜壳）"
+            },
+            {
+              "value": 600,
+              "label": "600G（3013膜壳）"
+            },
+            {
+              "value": 800,
+              "label": "800G（3013膜壳）"
+            }
+          ]
+        },
+        {
+          "key": "p_test",
+          "label": "标定测试压力",
+          "unit": "bar",
+          "default": 4.14,
+          "min": 2.0,
+          "max": 8.0,
+          "desc": "厂家测试工况进膜压力：1812 家用膜典型 60psi≈4.14bar；3013 汇通标称 0.69MPa≈6.9bar"
+        },
+        {
+          "key": "rejection",
+          "label": "脱盐率",
+          "unit": "%",
+          "default": 97,
+          "min": 90,
+          "max": 99.5,
+          "desc": "厂家标称是实验室值，实际随温度/压力/回收率下降"
+        },
+        {
+          "key": "membrane_dp",
+          "label": "膜内流道压降系数",
+          "unit": "bar/(L/min)",
+          "default": 0.1,
+          "min": 0.02,
+          "max": 0.5,
+          "desc": "浓水侧流道阻力，近似线性"
+        }
+      ],
+      "tds_removal": 0.97,
+      "bom": {
+        "item": "RO膜（按通量）+ 膜壳",
+        "qty_mode": "per_unit",
+        "unit_price": 90,
+        "source": "smzdm 250元DIY（汇通3013-600G 126元+膜壳15元）；陶氏75G约70~150元 2026-12",
+        "note": "价格随通量/品牌浮动大，按实际选型改单价"
+      }
+    },
+    {
+      "id": "pump",
+      "name": "增压泵（隔膜泵）",
+      "category": "pump_valve",
+      "model": "pump",
+      "hydro": true,
+      "icon": "pump",
+      "desc": "理想扬程曲线 ΔP = H0 − k·Q²（方案锁定的近似）。接了电路时由回路通电状态驱动；没接电路按「泵运行」手动参数。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        },
+        {
+          "id": "e_plus",
+          "label": "E+",
+          "side": "bottom",
+          "elec": true,
+          "dir": "any"
+        },
+        {
+          "id": "e_minus",
+          "label": "E−",
+          "side": "bottom",
+          "elec": true,
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "on",
+          "label": "泵运行（手动模式）",
+          "unit": "",
+          "default": true,
+          "options": [
+            {
+              "value": true,
+              "label": "开"
+            },
+            {
+              "value": false,
+              "label": "关"
+            }
+          ],
+          "desc": "电路接线生效时被回路控制取代"
+        },
+        {
+          "key": "h0",
+          "label": "零流量扬程 H0",
+          "unit": "bar",
+          "default": 8.0,
+          "min": 3.0,
+          "max": 12.0,
+          "desc": "隔膜泵零流量时的最大输出压力"
+        },
+        {
+          "key": "q_work",
+          "label": "额定工作流量",
+          "unit": "L/min",
+          "default": 0.5,
+          "min": 0.1,
+          "max": 8.0,
+          "desc": "75G泵≈0.4~0.6；600G泵≈1.5~2（三角洲标称工作流量3L/min口径偏大）"
+        },
+        {
+          "key": "p_work",
+          "label": "额定工作压力",
+          "unit": "bar",
+          "default": 5.5,
+          "min": 2.0,
+          "max": 9.0,
+          "desc": "75G泵≈4.5~5.5；600G泵标称82psi≈5.6bar（科创论坛实测）"
+        },
+        {
+          "key": "current_a",
+          "label": "工作电流",
+          "unit": "A",
+          "default": 1.5,
+          "min": 0.3,
+          "max": 8.0,
+          "desc": "容量检查用：75G≈1.2~1.5A、400G≈3A、600G≈5A"
+        }
+      ],
+      "bom": {
+        "item": "增压泵（按通量档）+ 24V电源",
+        "qty_mode": "per_unit",
+        "unit_price": 85,
+        "source": "三角洲泵63.88元(smzdm DIY专栏)+电源19.6元 2026-12；小通量泵40~60元",
+        "note": "600G 大泵需另加继电器约13元"
+      }
+    },
+    {
+      "id": "ratio_valve",
+      "name": "废水比阀（限流组合阀）",
+      "category": "pump_valve",
+      "model": "orifice",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "接 RO 膜浓水口后，限制浓水流量形成回收率。DIY 常用进水电磁阀+流量调节阀组合。出口直排下水。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 0.4,
+          "min": 0.05,
+          "max": 3.0,
+          "desc": "额定压差下的废水流量。75G 废水比2:1≈0.4；600G回收率50%≈1.6"
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压差",
+          "unit": "bar",
+          "default": 5.5,
+          "min": 1.0,
+          "max": 8.0,
+          "desc": "约等于膜工作压力（浓水口压力−大气）"
+        },
+        {
+          "key": "open_pct",
+          "label": "开度",
+          "unit": "%",
+          "default": 100,
+          "min": 0,
+          "max": 100,
+          "desc": "调小开度=减小废水流量=提高回收率，但膜易结垢"
+        }
+      ],
+      "bom": {
+        "item": "废水比/流量调节阀（+组合三通）",
+        "qty_mode": "per_unit",
+        "unit_price": 10,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "flush_kit",
+      "name": "冲洗电磁阀+冲洗阀（旁路）",
+      "category": "pump_valve",
+      "model": "orifice",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "与废水比阀并联的冲洗旁路，通电时打开大流量冲刷膜面。接电路时由电脑板冲洗输出/开关控制；没接电路按开度参数。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "e_plus",
+          "label": "E+",
+          "side": "bottom",
+          "elec": true,
+          "dir": "any"
+        },
+        {
+          "id": "e_minus",
+          "label": "E−",
+          "side": "bottom",
+          "elec": true,
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "冲洗流量",
+          "unit": "L/min",
+          "default": 1.5,
+          "min": 0.3,
+          "max": 5.0,
+          "desc": "冲洗档在额定压差下的流量"
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压差",
+          "unit": "bar",
+          "default": 5.5,
+          "min": 1.0,
+          "max": 8.0
+        },
+        {
+          "key": "open_pct",
+          "label": "开度（手动模式·传统冲洗）",
+          "unit": "%",
+          "default": 0,
+          "min": 0,
+          "max": 100,
+          "desc": "0=关闭（正常制水）；100=冲洗。电路接线生效时被控制逻辑取代"
+        },
+        {
+          "key": "current_a",
+          "label": "工作电流",
+          "unit": "A",
+          "default": 0.3,
+          "min": 0.1,
+          "max": 2.0
+        }
+      ],
+      "bom": {
+        "item": "冲洗电磁阀+组合冲洗阀",
+        "qty_mode": "per_unit",
+        "unit_price": 18,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "check_valve",
+      "name": "止逆阀（单向阀）",
+      "category": "pump_valve",
+      "model": "check",
+      "hydro": true,
+      "icon": "check",
+      "desc": "只许正向流。装在膜纯水口后，防压力桶的水倒灌回膜。有方向性，画布上从入口连向出口。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 1.0,
+          "min": 0.2,
+          "max": 4.0
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降",
+          "unit": "bar",
+          "default": 0.1,
+          "min": 0.01,
+          "max": 0.5
+        },
+        {
+          "key": "crack_p",
+          "label": "开启压力",
+          "unit": "bar",
+          "default": 0.05,
+          "min": 0.0,
+          "max": 0.3
+        }
+      ],
+      "bom": {
+        "item": "2分快接止逆阀",
+        "qty_mode": "per_unit",
+        "unit_price": 3,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "solenoid_inlet",
+      "name": "进水电磁阀",
+      "category": "pump_valve",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "电脑板控制制水水路通断。通电=开阀；断电=关阀。没接电路按「阀状态」手动参数。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "out"
+        },
+        {
+          "id": "e_plus",
+          "label": "E+",
+          "side": "bottom",
+          "elec": true,
+          "dir": "any"
+        },
+        {
+          "id": "e_minus",
+          "label": "E−",
+          "side": "bottom",
+          "elec": true,
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "open",
+          "label": "阀状态（手动模式）",
+          "unit": "",
+          "default": true,
+          "options": [
+            {
+              "value": true,
+              "label": "开"
+            },
+            {
+              "value": false,
+              "label": "关"
+            }
+          ],
+          "desc": "电路接线生效时被回路控制取代"
+        },
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 2.0,
+          "min": 0.5,
+          "max": 6.0
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（全开）",
+          "unit": "bar",
+          "default": 0.08,
+          "min": 0.01,
+          "max": 0.5
+        },
+        {
+          "key": "current_a",
+          "label": "工作电流",
+          "unit": "A",
+          "default": 0.3,
+          "min": 0.1,
+          "max": 2.0
+        }
+      ],
+      "bom": {
+        "item": "进水电磁阀 2分/3分（科博等）",
+        "qty_mode": "per_unit",
+        "unit_price": 12,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "tee",
+      "name": "三通快接接头",
+      "category": "fitting",
+      "model": "merge",
+      "hydro": true,
+      "icon": "tee",
+      "desc": "三端口汇流/分路（702全2分、323两头3分中间2分等）。稳态仿真按同压汇流点处理，局部阻力忽略（家用流量下 <0.01 bar）。",
+      "ports": [
+        {
+          "id": "p1",
+          "label": "1",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "p2",
+          "label": "2",
+          "side": "right",
+          "dir": "any"
+        },
+        {
+          "id": "p3",
+          "label": "3",
+          "side": "bottom",
+          "dir": "any"
+        }
+      ],
+      "params": [],
+      "bom": {
+        "item": "快接三通（按口径）",
+        "qty_mode": "per_unit",
+        "unit_price": 1,
+        "source": "smzdm DIY 专栏（0.15~1 元）2026-12"
+      }
+    },
+    {
+      "id": "elbow",
+      "name": "弯头快接（L型）",
+      "category": "fitting",
+      "model": "merge",
+      "hydro": true,
+      "icon": "elbow",
+      "desc": "管路拐弯用。仿真按直通处理，局部阻力忽略。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "top",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [],
+      "bom": {
+        "item": "L型快接弯头（按口径）",
+        "qty_mode": "per_unit",
+        "unit_price": 1,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "union",
+      "name": "直通快接接头",
+      "category": "fitting",
+      "model": "merge",
+      "hydro": true,
+      "icon": "union",
+      "desc": "直通延长（K154 等）。仿真按直通处理。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [],
+      "bom": {
+        "item": "2分直通快接",
+        "qty_mode": "per_unit",
+        "unit_price": 0.5,
+        "source": "smzdm DIY 专栏（0.15元档）2026-12"
+      }
+    },
+    {
+      "id": "reducer",
+      "name": "变径接头（2分/3分/4分转换）",
+      "category": "fitting",
+      "model": "merge",
+      "hydro": true,
+      "icon": "reducer",
+      "desc": "口径转换：4分外丝转3分快接、3分转2分、K4044（2分快接转2分外丝）等。仿真按直通处理。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "spec",
+          "label": "规格",
+          "unit": "",
+          "default": "4分外丝转3分快接",
+          "options": [
+            {
+              "value": "4分外丝转3分快接",
+              "label": "4分外丝转3分快接"
+            },
+            {
+              "value": "3分转2分快接",
+              "label": "3分转2分快接"
+            },
+            {
+              "value": "2分丝转2分快接",
+              "label": "2分丝转2分快接（K4044）"
+            },
+            {
+              "value": "泵弯头(3分外丝转2分快接)",
+              "label": "泵弯头(3分外丝转2分快接)"
+            }
+          ]
+        }
+      ],
+      "bom": {
+        "item": "变径接头（按规格）",
+        "qty_mode": "per_unit",
+        "unit_price": 1,
+        "source": "smzdm 250元DIY + DIY专栏 2026-12"
+      }
+    },
+    {
+      "id": "ball_valve",
+      "name": "2分快接球阀",
+      "category": "fitting",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "水路手动开关（如废水管末端球阀、压力桶球阀也可用它）。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "open",
+          "label": "阀状态",
+          "unit": "",
+          "default": true,
+          "options": [
+            {
+              "value": true,
+              "label": "开"
+            },
+            {
+              "value": false,
+              "label": "关"
+            }
+          ]
+        },
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 3.0,
+          "min": 0.5,
+          "max": 8.0
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压降（全开）",
+          "unit": "bar",
+          "default": 0.05,
+          "min": 0.005,
+          "max": 0.3
+        }
+      ],
+      "bom": {
+        "item": "2分快接球阀",
+        "qty_mode": "per_unit",
+        "unit_price": 3,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "pipe",
+      "name": "PE 管",
+      "category": "fitting",
+      "model": "pipe",
+      "hydro": true,
+      "icon": "pipe",
+      "desc": "CCK 食品级 PE 管。2分管外径6.35mm内径≈4.3mm；3分管外径9.5mm内径≈6.5mm。Darcy-Weisbach 阻力。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "length_m",
+          "label": "长度",
+          "unit": "m",
+          "default": 0.5,
+          "min": 0.05,
+          "max": 20
+        },
+        {
+          "key": "size",
+          "label": "口径",
+          "unit": "",
+          "default": "2分",
+          "options": [
+            {
+              "value": "2分",
+              "label": "2分（内径4.3mm）"
+            },
+            {
+              "value": "3分",
+              "label": "3分（内径6.5mm）"
+            }
+          ]
+        }
+      ],
+      "bom": {
+        "item": "PE管 2分 1元/m / 3分 2元/m",
+        "qty_mode": "sum_length",
+        "unit_price": 1,
+        "source": "smzdm 250元DIY（2分1元/m、3分2元/m，CCK）2026-12",
+        "note": "BOM 按总米数计价，2分管按1元/m"
+      }
+    },
+    {
+      "id": "tank",
+      "name": "压力桶",
+      "category": "storage",
+      "model": "tank",
+      "hydro": true,
+      "icon": "tank",
+      "desc": "储水气囊桶（3.2G/2G/1G等）。稳态仿真两种模式：「充桶中」= 按桶当前压力作为背压边界吸收产水；「断开/无桶」= 死端。充放动态属二期。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "in"
+        }
+      ],
+      "params": [
+        {
+          "key": "mode",
+          "label": "稳态模式",
+          "unit": "",
+          "default": "charging",
+          "options": [
+            {
+              "value": "charging",
+              "label": "充桶中（背压边界）"
+            },
+            {
+              "value": "closed",
+              "label": "断开/无桶（死端）"
+            }
+          ]
+        },
+        {
+          "key": "volume_g",
+          "label": "容积",
+          "unit": "G（加仑）",
+          "default": 3.2,
+          "min": 0.5,
+          "max": 11,
+          "options": [
+            {
+              "value": 0.5,
+              "label": "0.5G"
+            },
+            {
+              "value": 1.0,
+              "label": "1G"
+            },
+            {
+              "value": 1.5,
+              "label": "1.5G"
+            },
+            {
+              "value": 2.0,
+              "label": "2G"
+            },
+            {
+              "value": 3.2,
+              "label": "3.2G"
+            },
+            {
+              "value": 4.0,
+              "label": "4G"
+            }
+          ]
+        },
+        {
+          "key": "p_pre",
+          "label": "气囊预充压力",
+          "unit": "bar",
+          "default": 0.4,
+          "min": 0.1,
+          "max": 1.0,
+          "desc": "空桶时气囊压力，新桶 0.35~0.45 bar"
+        },
+        {
+          "key": "p_now",
+          "label": "当前桶压（充桶模式）",
+          "unit": "bar",
+          "default": 2.2,
+          "min": 0.2,
+          "max": 3.5,
+          "desc": "充桶过程中气囊压力=背压。到高压开关阈值时泵停"
+        },
+        {
+          "key": "tds_tank",
+          "label": "桶内水 TDS",
+          "unit": "ppm",
+          "default": 12,
+          "min": 0,
+          "max": 1500,
+          "desc": "桶里已存水的 TDS（TDS 笔实测填入）。放水时流出水的 TDS 即此值；制水时会逐渐被更纯的产水置换"
+        }
+      ],
+      "bom": {
+        "item": "压力桶（按容积）+ 桶球阀",
+        "qty_mode": "per_unit",
+        "unit_price": 55,
+        "source": "光跃压力桶50元起(smzdm DIY专栏) 2026-12；3.2G约50~80元",
+        "note": "单价按容积改"
+      }
+    },
+    {
+      "id": "faucet",
+      "name": "鹅颈龙头",
+      "category": "storage",
+      "model": "orifice",
+      "hydro": true,
+      "icon": "faucet",
+      "desc": "纯水终端龙头。开度=用水工况开关。出口通大气。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "bottom",
+          "dir": "in"
+        }
+      ],
+      "params": [
+        {
+          "key": "open_pct",
+          "label": "开度",
+          "unit": "%",
+          "default": 100,
+          "min": 0,
+          "max": 100,
+          "desc": "100=用水；0=关闭（制水充桶工况）"
+        },
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 1.5,
+          "min": 0.3,
+          "max": 4.0,
+          "desc": "全开在标定压差下的流量"
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压差",
+          "unit": "bar",
+          "default": 1.5,
+          "min": 0.3,
+          "max": 4.0
+        }
+      ],
+      "bom": {
+        "item": "鹅颈龙头（单出/双出）",
+        "qty_mode": "per_unit",
+        "unit_price": 25,
+        "source": "smzdm DIY 专栏行情 2026-12；双出略贵"
+      }
+    },
+    {
+      "id": "gauge",
+      "name": "压力表",
+      "category": "storage",
+      "model": "merge",
+      "hydro": true,
+      "icon": "gauge",
+      "desc": "读数点，串在路上无阻力。仿真后显示该点压力。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [],
+      "bom": {
+        "item": "2分快接压力表",
+        "qty_mode": "per_unit",
+        "unit_price": 10,
+        "source": "lefoopump 安装教程配件单 2026-12"
+      }
+    },
+    {
+      "id": "tds_probe",
+      "name": "TDS 探针读数点",
+      "category": "storage",
+      "model": "merge",
+      "hydro": true,
+      "icon": "probe",
+      "desc": "在线探针位置（无阻力）。仿真后显示该点水的 TDS。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        }
+      ],
+      "params": [],
+      "bom": {
+        "item": "TDS探针（随电脑板）",
+        "qty_mode": "per_unit",
+        "unit_price": 0,
+        "source": "跃龙电脑板自带双路探针(smzdm DIY专栏) 2026-12",
+        "note": "通常随电脑板配套，单独购约5~10元"
+      }
+    },
+    {
+      "id": "high_switch",
+      "name": "高压开关",
+      "category": "electric",
+      "model": "merge",
+      "hydro": true,
+      "icon": "switch",
+      "desc": "串在纯水路上传感压力：压力达到断开值→触点断开→泵断电停机；压力回落到恢复值→触点闭合。水路 + 电路双重角色。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        },
+        {
+          "id": "e1",
+          "label": "K1",
+          "side": "top",
+          "elec": true,
+          "dir": "any"
+        },
+        {
+          "id": "e2",
+          "label": "K2",
+          "side": "top",
+          "elec": true,
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "contact_now",
+          "label": "当前触点状态（迟滞初值）",
+          "unit": "",
+          "default": "closed",
+          "options": [
+            {
+              "value": "closed",
+              "label": "闭合（制水中）"
+            },
+            {
+              "value": "open",
+              "label": "断开（停机中）"
+            }
+          ],
+          "desc": "压力落在迟滞带内时（断开值~恢复值之间），触点状态无法由压力推断，按此设定初值：纯水冲洗/停机冲洗选「断开」，正常制水选「闭合」"
+        },
+        {
+          "key": "p_off",
+          "label": "断开压力",
+          "unit": "bar",
+          "default": 2.5,
+          "min": 1.0,
+          "max": 4.0,
+          "desc": "常见动作值 0.25MPa≈2.5bar（科创论坛实测）：达到即断开触点、泵停"
+        },
+        {
+          "key": "p_on",
+          "label": "恢复压力（迟滞）",
+          "unit": "bar",
+          "default": 2.0,
+          "min": 0.5,
+          "max": 3.5,
+          "desc": "压力回落到此值触点闭合（必须 < 断开值）。用水放水掉压后靠它自启"
+        }
+      ],
+      "bom": {
+        "item": "高压开关（科博）",
+        "qty_mode": "per_unit",
+        "unit_price": 8,
+        "source": "高低压开关套装14.8元(smzdm DIY专栏) 2026-12"
+      }
+    },
+    {
+      "id": "low_switch",
+      "name": "低压开关",
+      "category": "electric",
+      "model": "merge",
+      "hydro": true,
+      "icon": "switch",
+      "desc": "装在进水/前过滤后：压力低于断开值→触点断开→泵断电（缺水保护）；压力恢复→闭合。水路 + 电路双重角色。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入",
+          "side": "left",
+          "dir": "any"
+        },
+        {
+          "id": "out",
+          "label": "出",
+          "side": "right",
+          "dir": "any"
+        },
+        {
+          "id": "e1",
+          "label": "K1",
+          "side": "top",
+          "elec": true,
+          "dir": "any"
+        },
+        {
+          "id": "e2",
+          "label": "K2",
+          "side": "top",
+          "elec": true,
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "contact_now",
+          "label": "当前触点状态（迟滞初值）",
+          "unit": "",
+          "default": "closed",
+          "options": [
+            {
+              "value": "closed",
+              "label": "闭合（制水中）"
+            },
+            {
+              "value": "open",
+              "label": "断开（停机中）"
+            }
+          ],
+          "desc": "压力落在迟滞带内时（断开值~恢复值之间），触点状态无法由压力推断，按此设定初值：纯水冲洗/停机冲洗选「断开」，正常制水选「闭合」"
+        },
+        {
+          "key": "p_off",
+          "label": "断开压力",
+          "unit": "bar",
+          "default": 0.5,
+          "min": 0.1,
+          "max": 1.5,
+          "desc": "常见动作值 0.05MPa≈0.5bar（科创论坛实测）：低于即断开、缺水保护"
+        },
+        {
+          "key": "p_on",
+          "label": "恢复压力（迟滞）",
+          "unit": "bar",
+          "default": 0.8,
+          "min": 0.2,
+          "max": 2.0,
+          "desc": "压力回升到此值触点闭合（必须 > 断开值）"
+        }
+      ],
+      "bom": {
+        "item": "低压开关（科博）",
+        "qty_mode": "per_unit",
+        "unit_price": 7,
+        "source": "高低压开关套装14.8元(smzdm DIY专栏) 2026-12"
+      }
+    },
+    {
+      "id": "controller",
+      "name": "电脑控制板",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "board",
+      "desc": "控制中枢：DC+ / DC− 接电源；三组输出（泵、进水阀、冲洗阀）按「动作」模式供电。输出是否真正驱动负载取决于输出回路里的开关触点。",
+      "ports": [
+        {
+          "id": "dc_plus",
+          "label": "DC+",
+          "side": "left",
+          "elec": true,
+          "dir": "in"
+        },
+        {
+          "id": "dc_minus",
+          "label": "DC−",
+          "side": "left",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "o_pump_p",
+          "label": "泵+",
+          "side": "right",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "o_pump_m",
+          "label": "泵−",
+          "side": "right",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "o_inlet_p",
+          "label": "进阀+",
+          "side": "bottom",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "o_inlet_m",
+          "label": "进阀−",
+          "side": "bottom",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "o_flush_p",
+          "label": "冲洗+",
+          "side": "top",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "o_flush_m",
+          "label": "冲洗−",
+          "side": "top",
+          "elec": true,
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "action",
+          "label": "动作模式",
+          "unit": "",
+          "default": "make_water",
+          "options": [
+            {
+              "value": "make_water",
+              "label": "制水（泵+进阀输出供电）"
+            },
+            {
+              "value": "flushing",
+              "label": "冲洗（泵/进阀/冲洗全供电）"
+            },
+            {
+              "value": "pure_flush",
+              "label": "纯水冲洗（泵/进阀断电·冲洗阀供电）"
+            },
+            {
+              "value": "standby",
+              "label": "待机（输出全关）"
+            }
+          ]
+        }
+      ],
+      "bom": {
+        "item": "电脑控制板（带双TDS）",
+        "qty_mode": "per_unit",
+        "unit_price": 60,
+        "source": "跃龙科技带双路TDS(smzdm DIY专栏) 2026-12，50~80元"
+      }
+    },
+    {
+      "id": "power",
+      "name": "24V 电源",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "power",
+      "desc": "电路源头（+/−两个接线端子）。给电脑板和各负载供电；仿真判定回路连通性与总电流容量。",
+      "ports": [
+        {
+          "id": "e_plus",
+          "label": "+",
+          "side": "right",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "e_minus",
+          "label": "−",
+          "side": "left",
+          "elec": true,
+          "dir": "in"
+        }
+      ],
+      "params": [
+        {
+          "key": "max_a",
+          "label": "最大电流",
+          "unit": "A",
+          "default": 2.0,
+          "min": 0.5,
+          "max": 10.0,
+          "desc": "按泵选：75G≈1.5A、400G≈3A、600G≈5A"
+        }
+      ],
+      "bom": {
+        "item": "24V电源适配器",
+        "qty_mode": "per_unit",
+        "unit_price": 20,
+        "source": "冠宇达24V(smzdm DIY专栏 19.6元) 2026-12"
+      }
+    },
+    {
+      "id": "relay",
+      "name": "中间继电器",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "relay",
+      "desc": "受控开关：线圈（Coil+/−）通电 → COM 与 NO 触点导通。600G 等大泵功率超电脑板驱动能力时，用电脑板输出带线圈、触点串入泵主电路。",
+      "ports": [
+        {
+          "id": "c_plus",
+          "label": "Coil+",
+          "side": "left",
+          "elec": true,
+          "dir": "in"
+        },
+        {
+          "id": "c_minus",
+          "label": "Coil−",
+          "side": "left",
+          "elec": true,
+          "dir": "out"
+        },
+        {
+          "id": "com",
+          "label": "COM",
+          "side": "right",
+          "elec": true,
+          "dir": "any"
+        },
+        {
+          "id": "no",
+          "label": "NO",
+          "side": "right",
+          "elec": true,
+          "dir": "any"
+        }
+      ],
+      "params": [
+        {
+          "key": "coil_v",
+          "label": "线圈电压",
+          "unit": "V",
+          "default": 24,
+          "min": 5,
+          "max": 48
+        },
+        {
+          "key": "contact_a",
+          "label": "触点容量",
+          "unit": "A",
+          "default": 10,
+          "min": 1,
+          "max": 30
+        }
+      ],
+      "bom": {
+        "item": "正泰24V中间继电器",
+        "qty_mode": "per_unit",
+        "unit_price": 13,
+        "source": "smzdm DIY 专栏（12.8元）2026-12"
+      }
+    },
+    {
+      "id": "bracket",
+      "name": "挂板/支架",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "bracket",
+      "desc": "固定滤瓶/膜壳/泵的挂板，建议带支撑架（换芯方便）。",
+      "ports": [],
+      "params": [],
+      "bom": {
+        "item": "净水器挂板",
+        "qty_mode": "per_unit",
+        "unit_price": 20,
+        "source": "smzdm DIY 专栏行情 2026-12"
+      }
+    },
+    {
+      "id": "flush_valve_2way",
+      "name": "冲洗阀（双端口·纯水置换）",
+      "category": "pump_valve",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "串接在「纯水三通 → RO 进水端」之间的冲洗通路阀：通电=通，断电=断。配合电脑板「纯水冲洗」模式（泵/进水阀断电、冲洗阀供电），用压力桶纯水反向置换膜壳内陈水，实现零陈水。",
+      "ports": [
+        {
+          "id": "in",
+          "label": "入（纯水侧）",
+          "side": "left",
+          "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "出（膜进水端）",
+          "side": "right",
+          "dir": "out"
+        },
+        {
+          "id": "e_plus",
+          "label": "E+",
+          "side": "bottom",
+          "elec": true,
+          "dir": "in"
+        },
+        {
+          "id": "e_minus",
+          "label": "E−",
+          "side": "bottom",
+          "elec": true,
+          "dir": "out"
+        }
+      ],
+      "params": [
+        {
+          "key": "open",
+          "label": "阀状态（手动模式）",
+          "unit": "",
+          "default": false,
+          "options": [
+            {
+              "value": true,
+              "label": "开"
+            },
+            {
+              "value": false,
+              "label": "关"
+            }
+          ],
+          "desc": "电路接线生效时被电脑板冲洗输出控制"
+        },
+        {
+          "key": "q_rated",
+          "label": "标定流量",
+          "unit": "L/min",
+          "default": 1.5,
+          "min": 0.3,
+          "max": 5.0,
+          "desc": "全开在标定压差下的冲洗流量（桶压驱动）"
+        },
+        {
+          "key": "dp_rated",
+          "label": "标定压差",
+          "unit": "bar",
+          "default": 2.0,
+          "min": 0.5,
+          "max": 5.0,
+          "desc": "桶压驱动的典型可用压差"
+        },
+        {
+          "key": "current_a",
+          "label": "工作电流",
+          "unit": "A",
+          "default": 0.3,
+          "min": 0.1,
+          "max": 2.0
+        }
+      ],
+      "bom": {
+        "item": "冲洗电磁阀（双端口·纯水冲洗）",
+        "qty_mode": "per_unit",
+        "unit_price": 15,
+        "source": "smzdm DIY 纯水冲洗改造行情 2026-12",
+        "note": "与浓水侧冲洗阀不同：本阀串接在纯水侧通路"
+      }
+    }
+  ]
+}

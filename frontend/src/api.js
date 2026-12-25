@@ -1,0 +1,48 @@
+// API 封装：全部走同源 /api
+async function jfetch(url, opts = {}) {
+  const res = await fetch(url, opts)
+  const ct = res.headers.get('content-type') || ''
+  const data = ct.includes('application/json') ? await res.json() : { raw: await res.text() }
+  if (!res.ok) {
+    throw new Error(data.detail || data.error || `HTTP ${res.status}`)
+  }
+  return data
+}
+
+export const getComponents = () => jfetch('/api/components')
+export const simulate = (graph) =>
+  jfetch('/api/simulate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(graph),
+  })
+
+export const listSchemes = () => jfetch('/api/schemes')
+export const saveScheme = (name, payload) =>
+  jfetch(`/api/schemes/${encodeURIComponent(name)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+export const loadScheme = (name) => jfetch(`/api/schemes/${encodeURIComponent(name)}`)
+export const deleteScheme = (name) =>
+  jfetch(`/api/schemes/${encodeURIComponent(name)}`, { method: 'DELETE' })
+
+export async function downloadReport(payload, filename) {
+  const res = await fetch('/api/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`
+    try { msg = (await res.json()).detail || msg } catch { /* ignore */ }
+    throw new Error(msg)
+  }
+  const blob = await res.blob()
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = filename || '净水器设计方案.pdf'
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
