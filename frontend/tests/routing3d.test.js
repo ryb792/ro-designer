@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { solveTubeRoute, TUBE_PROFILES } from '../src/routing3d.js'
+import { createTubeLock, solveTubeRoute, tubeLockObstacle, TUBE_PROFILES, validateTubeLock } from '../src/routing3d.js'
 
 const profile = TUBE_PROFILES.quarter
 const port = (position, normal, extra = {}) => ({
@@ -137,4 +137,72 @@ test('nonadjacent parts of a pipe cannot cross itself or another tube', () => {
   })
   assert.equal(other.valid, false)
   assert.match(other.issues[0], /另一根管路/)
+})
+
+function lockedRoute(connection) {
+  const route = solveTubeRoute(connection)
+  assert.equal(route.valid, true, route.issues.join('\n'))
+  const lock = createTubeLock({ ...route, start: connection.start, end: connection.end, profile: connection.profile })
+  assert.ok(lock)
+  return { route, lock: JSON.parse(JSON.stringify(lock)) }
+}
+
+test('a lock round-trips the exact pipe, including generated lead corners', () => {
+  const connection = { ...line, end: port([250, 110, 0], [-1, 0, 0]), waypoints: [[100, 110, 0]] }
+  const { route, lock } = lockedRoute(connection)
+  assert.notDeepEqual(lock.corners, connection.waypoints)
+  const result = validateTubeLock({ ...connection, lock })
+  assert.equal(result.valid, true, result.issues.join('\n'))
+  assert.equal(result.locked, true)
+  assert.deepEqual(result.points, route.points)
+  assert.equal(result.length, route.length)
+  assert.equal(result.cutLength, route.cutLength)
+})
+
+test('changes to the position, direction, insertion depth or material mark the fixed pipe for review', () => {
+  const { route, lock } = lockedRoute(line)
+  const variants = [
+    { replacement: { end: { ...line.end, position: [350, 0, 0] } }, warning: /位置或朝向/ },
+    { replacement: { start: { ...line.start, normal: [0, 0, 1] } }, warning: /位置或朝向/ },
+    { replacement: { end: { ...line.end, insertionDepth: 14 } }, warning: /接口的规格/ },
+    { replacement: { end: undefined }, warning: /接口缺失/ },
+    { replacement: { profile: { ...profile, innerDiameter: 4.1 } }, warning: /管材规格/ },
+  ]
+  for (const { replacement, warning } of variants) {
+    const result = validateTubeLock({ ...line, ...replacement, lock })
+    assert.equal(result.valid, false)
+    assert.equal(result.locked, true)
+    assert.ok(result.issues.some(issue => warning.test(issue)))
+    assert.deepEqual(result.points, route.points)
+    assert.equal(result.cutLength, route.cutLength)
+    assert.equal(result.profile.innerDiameter, profile.innerDiameter)
+  }
+  assert.equal(validateTubeLock({ ...line, lock }).valid, true)
+})
+
+test('obstructions mark a locked pipe for review without taking an available detour', () => {
+  const { route, lock } = lockedRoute(line)
+  const obstacles = [{ id: 'body', name: '移入的泵', min: [130, -20, -20], max: [170, 20, 20] }]
+  const detour = solveTubeRoute({ ...line, obstacles })
+  assert.ok(detour.valid && detour.cutLength > route.cutLength)
+  const result = validateTubeLock({ ...line, lock, obstacles })
+  assert.equal(result.valid, false)
+  assert.match(result.issues[0], /移入的泵/)
+  assert.deepEqual(result.points, route.points)
+  assert.equal(result.cutLength, route.cutLength)
+
+  const perpendicular = { ...line, start: port([150, -150, 0], [0, 1, 0]), end: port([150, 150, 0], [0, -1, 0]) }
+  const { lock: crossing } = lockedRoute(perpendicular)
+  const blocked = validateTubeLock({ ...line, lock, obstacles: [tubeLockObstacle(crossing, 'existing', '已裁管路')] })
+  assert.equal(blocked.valid, false)
+  assert.match(blocked.issues[0], /已裁管路/)
+})
+
+test('a malformed lock cannot silently acquire a different valid shape or cut length', () => {
+  const { lock } = lockedRoute(line)
+  const result = validateTubeLock({ ...line, lock: { ...lock, cutLength: lock.cutLength + 40 } })
+  assert.equal(result.locked, true)
+  assert.equal(result.valid, false)
+  assert.equal(result.cutLength, lock.cutLength + 40)
+  assert.match(result.issues[0], /数据不完整或已损坏/)
 })

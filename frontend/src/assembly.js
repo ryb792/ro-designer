@@ -1,7 +1,7 @@
 import { Box3, Euler, Matrix4, Quaternion, Vector3 } from 'three'
 import { OBB } from 'three/addons/math/OBB.js'
 import { getComponentSpec } from './components3d.js'
-import { solveTubeRoute, TUBE_PROFILES } from './routing3d.js'
+import { solveTubeRoute, tubeLockObstacle, TUBE_PROFILES, validateTubeLock } from './routing3d.js'
 import { samplePlacements } from './sampleAssembly.js'
 
 export const DEFAULT_CABINET = { width: 760, height: 650, depth: 520 }
@@ -125,7 +125,7 @@ function walls(cabinet) {
 }
 
 export function tubeProfile(item, start) {
-  const standard = TUBE_PROFILES[item?.profile || tubeKey(start.outerDiameter)] || TUBE_PROFILES.quarter
+  const standard = TUBE_PROFILES[item?.profile || tubeKey(start?.outerDiameter)] || TUBE_PROFILES.quarter
   const outerDiameter = positive(item?.outerDiameter, standard.outerDiameter)
   const innerDiameter = positive(item?.innerDiameter, standard.innerDiameter)
   const minBendRadius = positive(item?.minBendRadius, standard.minBendRadius)
@@ -144,28 +144,47 @@ export function buildAssembly(nodes, edges, assembly) {
   const diagnostics = []
   const routes = {}
   const wires = []
+  const water = []
   for (const edge of edges) {
     const start = byId[edge.source]?.ports[edge.sourceHandle]
     const end = byId[edge.target]?.ports[edge.targetHandle]
-    if (!start || !end) {
+    const settings = assembly.tubes[edge.id]
+    if ((!start || !end) && !settings?.lock) {
       diagnostics.push({ id: edge.id, message: '连线引用的元件或端口不存在' })
       continue
     }
-    if (start.medium === 'electric' && end.medium === 'electric') {
+    if (!settings?.lock && start?.medium === 'electric' && end?.medium === 'electric') {
       wires.push({ edge, start, end })
       continue
     }
-    const settings = assembly.tubes[edge.id]
+    const name = `${byId[edge.source]?.label || edge.source} ${start?.label || edge.sourceHandle} → ${byId[edge.target]?.label || edge.target} ${end?.label || edge.targetHandle}`
+    water.push({ edge, start, end, name, settings })
+  }
+
+  const reserved = water.map(({ edge, name, settings }) =>
+    settings?.lock ? tubeLockObstacle(settings.lock, edge.id, name) : null).filter(Boolean)
+  const routed = []
+  for (const { edge, start, end, settings, name } of water) {
     const profile = tubeProfile(settings, start)
-    const route = start.medium === 'water' && end.medium === 'water'
-      ? solveTubeRoute({ start, end, profile, waypoints: settings?.waypoints, obstacles })
-      : { valid: false, issues: ['水路端口与电气端子不能连接'], points: [], waypoints: [] }
-    const name = `${byId[start.componentId].label} ${start.label} → ${byId[end.componentId].label} ${end.label}`
-    routes[edge.id] = { ...route, profile, start, end, edge, name }
-    if (route.valid) {
-      obstacles.push({ id: edge.id, name, points: route.points, radius: profile.outerDiameter / 2, sampleError: route.sampleError })
+    let route
+    if (settings?.lock) {
+      route = validateTubeLock({ lock: settings.lock, start, end, profile,
+        obstacles: [...obstacles, ...reserved.filter(tube => tube.id !== edge.id)] })
+    } else if (start.medium === 'water' && end.medium === 'water') {
+      route = solveTubeRoute({ start, end, profile, waypoints: settings?.waypoints,
+        obstacles: [...obstacles, ...reserved, ...routed] })
     } else {
-      diagnostics.push({ id: edge.id, message: `${name}：${route.issues.join('、')}` })
+      route = { valid: false, issues: ['水路端口与电气端子不能连接'], points: [], waypoints: [] }
+    }
+    routes[edge.id] = { profile, ...route, edge, name,
+      start: start || { componentId: edge.source, id: edge.sourceHandle, label: edge.sourceHandle },
+      end: end || { componentId: edge.target, id: edge.targetHandle, label: edge.targetHandle },
+    }
+    if (route.valid && !route.locked) {
+      routed.push({ id: edge.id, name, points: route.points, radius: profile.outerDiameter / 2, sampleError: route.sampleError })
+    }
+    if (!route.valid) {
+      diagnostics.push({ id: edge.id, message: `${route.locked ? '已锁定管路待复核 · ' : ''}${name}：${route.issues.join('、')}` })
     }
   }
 

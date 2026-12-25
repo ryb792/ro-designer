@@ -353,11 +353,12 @@ export default function AssemblyViewport(props) {
     }
     for (const route of Object.values(scene.routes)) {
       const active = selection?.kind === 'tube' && selection.id === route.edge.id
+      if (route.locked && !(route.points?.length > 1)) continue
       const points = route.points?.length > 1 ? route.points : [route.start.position, route.end.position]
       let mesh
       if (route.valid) {
         const path = new RoutedCurve(points)
-        const color = active ? '#0073d4' : route.start.id === 'conc' ? '#698296' : '#148c9e'
+        const color = active ? '#0073d4' : route.locked ? '#305fa0' : route.start.id === 'conc' ? '#698296' : '#148c9e'
         const radius = route.profile.outerDiameter / 2
         const geometry = new TubeGeometry(path, points.length - 1, radius, 9, false)
         mesh = new Mesh(geometry, new MeshStandardMaterial({ color, roughness: 0.48 }))
@@ -400,7 +401,8 @@ export default function AssemblyViewport(props) {
         gizmo.attach(object)
       }
     } else if (selection?.kind === 'tube' && workPoint != null) {
-      const point = scene.routes[selection.id]?.waypoints?.[workPoint]
+      const route = scene.routes[selection.id]
+      const point = route?.locked ? null : route?.waypoints?.[workPoint]
       if (point) {
         const handle = new Mesh(new BoxGeometry(7, 7, 7), new MeshBasicMaterial({ color: '#ef9729' }))
         handle.position.set(...point)

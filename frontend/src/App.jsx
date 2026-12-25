@@ -399,9 +399,11 @@ export default function App() {
   }
 
   async function runSim(scenarioNodes) {
-    const dimensionErrors = layout === '3d' && Object.values(scene.routes).some(route => !route.valid)
-    if (dimensionErrors) {
-      setError('请先处理草稿水管，再使用装配路径长度仿真。原理图可单独运行逻辑水路。')
+    const invalidRoutes = layout === '3d' ? Object.values(scene.routes).filter(route => !route.valid) : []
+    if (invalidRoutes.length) {
+      setError(invalidRoutes.some(route => route.locked)
+        ? '请先复核有冲突的锁定管路，再按装配管长仿真。'
+        : '请先处理草稿水管，再使用装配路径长度仿真。原理图可单独运行逻辑水路。')
       setTab('checks')
       return
     }
@@ -430,7 +432,8 @@ export default function App() {
     try {
       const cut = layout === '3d' ? buildCutList(nodes, scene.routes) : null
       const assembly_cut = cut && { routes: cut.rows.filter(row => row.valid),
-        draftCount: cut.draftCount, diagnosticCount: scene.diagnostics.length }
+        draftCount: cut.draftCount, lockedConflictCount: cut.lockedConflictCount,
+        diagnosticCount: scene.diagnostics.length }
       await downloadReport({ title, graph: analysisGraph, result: cut?.draftCount ? null : result,
         lib_version: lib.version, assembly_cut }, `${title}.pdf`)
     } catch (reason) { setError(`报告导出失败：${reason.message}`) }
@@ -528,7 +531,7 @@ export default function App() {
           onTransform={(id, position, rotation) => changePlacement(id, { position: position.map(decimal), rotation: rotation.map(decimal) })}
           onWaypointMove={(index, position) => {
             const settings = assembly.tubes[selectedRoute?.edge.id]
-            if (settings?.waypoints) changeSettings(selectedRoute.edge.id, { ...settings,
+            if (settings?.waypoints && !settings.lock) changeSettings(selectedRoute.edge.id, { ...settings,
               waypoints: settings.waypoints.map((point, i) => i === index ? position.map(decimal) : point),
             })
           }} />}

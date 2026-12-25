@@ -64,11 +64,15 @@ def _assembly_cut(data):
         return None
     draft = data.get("draftCount")
     draft_count = draft if type(draft) is int and draft >= 0 else 0
+    locked_conflicts = data.get("lockedConflictCount")
+    locked_conflict_count = min(locked_conflicts, draft_count) if type(locked_conflicts) is int and locked_conflicts >= 0 else 0
     rows = []
     routes = data.get("routes")
     for route in routes if isinstance(routes, list) else []:
         if not isinstance(route, dict) or route.get("valid") is False:
             draft_count += 1
+            if isinstance(route, dict) and route.get("locked") is True:
+                locked_conflict_count += 1
             continue
         fields = (*CUT_SPEC, "cutLength")
         if (not all(type(route.get(field)) in (int, float) and
@@ -76,14 +80,17 @@ def _assembly_cut(data):
                 or route["innerDiameter"] >= route["outerDiameter"]
                 or route["minBendRadius"] <= route["outerDiameter"] / 2):
             draft_count += 1
+            if route.get("locked") is True:
+                locked_conflict_count += 1
             continue
         rows.append({
             **{field: route[field] for field in fields},
             "tag": str(route.get("tag") or "—")[:40],
             "from": str(route.get("from") or "—")[:160],
             "to": str(route.get("to") or "—")[:160],
+            "locked": route.get("locked") is True,
         })
-    return rows, draft_count
+    return rows, draft_count, locked_conflict_count
 
 
 def _diagram_edges(edges, virtual_pipes):
@@ -205,7 +212,7 @@ def build_report(payload: dict, lib: dict) -> bytes:
     edges = graph.get("edges", [])
     cut_data = payload.get("assembly_cut")
     assembly_cut = _assembly_cut(cut_data)
-    cut_rows, draft_count = assembly_cut if assembly_cut is not None else ([], 0)
+    cut_rows, draft_count, locked_conflict_count = assembly_cut if assembly_cut is not None else ([], 0, 0)
     diagnostic_count = cut_data.get("diagnosticCount") if assembly_cut is not None else 0
     virtual_pipes = {
         node["id"] for node in nodes if assembly_cut is not None and node["component_id"] == "pipe"
@@ -230,6 +237,9 @@ def build_report(payload: dict, lib: dict) -> bytes:
     if draft_count:
         story.append(Paragraph(
             f"装配中有 {draft_count} 段水管待调整。裁管清单与材料汇总仅计入已校验管段。", S_WARNING))
+    if locked_conflict_count:
+        story.append(Paragraph(
+            f"其中 {locked_conflict_count} 段已锁定水管待复核。原裁切尺寸可在三维工作台查看。", S_WARNING))
     if type(diagnostic_count) is int and diagnostic_count > 0:
         story.append(Paragraph(
             f"装配检查有 {diagnostic_count} 项待处理，详见三维工作台的检查面板。", S_WARNING))
@@ -350,7 +360,8 @@ def build_report(payload: dict, lib: dict) -> bytes:
             story.append(Paragraph(f"{len(cut_rows)} 段已校验，裁管长度含两端插入量。尺寸单位为 mm。", S_SMALL))
             rows = [["管段编号", "起点", "终点", "外径", "内径", "最小弯曲半径", "裁管长度"]]
             for row in cut_rows:
-                rows.append([row["tag"], row["from"], row["to"],
+                tag = f"{row['tag']} · 已锁定" if row["locked"] else row["tag"]
+                rows.append([tag, row["from"], row["to"],
                              *(f"{row[field]:g}" for field in CUT_SPEC), f"{row['cutLength']:.1f}"])
             story.append(_table(rows, [35, 35, 35, 14, 14, 19, 18]))
         else:

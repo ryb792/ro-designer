@@ -37,6 +37,24 @@ test('stock groups distinguish actual internal diameter and bend radius, excludi
   assert.ok(!cutListCsv(result.rows).includes('edge-d'))
 })
 
+test('a conflicting lock keeps its original dimension for review only', () => {
+  const nodes = [node('a', '进水'), node('b', '泵')]
+  const locked = tube('ready-lock', 'a', 'b', { locked: true, cutLength: 280 })
+  const blocked = tube('blocked-lock', 'b', 'a', { locked: true, valid: false, cutLength: 610 })
+  const draft = tube('ordinary-draft', 'a', 'b', { valid: false, cutLength: null })
+  const result = buildCutList(nodes, { locked, blocked, draft })
+  assert.equal(result.draftCount, 2)
+  assert.equal(result.lockedConflictCount, 1)
+  assert.equal(result.rows[0].locked, true)
+  assert.equal(result.rows[0].cutLength, 280)
+  assert.equal(result.rows[1].cutLength, null)
+  assert.equal(result.rows[1].originalCutLength, 610)
+  assert.equal(result.rows[2].originalCutLength, null)
+  assert.deepEqual(result.groups.map(group => [group.count, group.cutLength]), [[1, 280]])
+  assert.match(cutListCsv(result.rows), /"280\.0","ready-lock"/)
+  assert.doesNotMatch(cutListCsv(result.rows), /610|blocked-lock|ordinary-draft/)
+})
+
 test('CSV retains Chinese text and protects user-entered spreadsheet formulas and quotes', () => {
   const route = tube('route-id', 'a', 'b', {
     start: { componentId: 'a', label: '出水', componentLabel: '  =1+1' },

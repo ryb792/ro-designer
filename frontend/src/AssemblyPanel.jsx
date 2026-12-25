@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { DIMENSION_KEYS } from './assembly.js'
 import { getComponentFlow } from './componentFlow.js'
 import { ParameterFields } from './Inspector.jsx'
-import { TUBE_PROFILES } from './routing3d.js'
+import { createTubeLock, TUBE_PROFILES } from './routing3d.js'
 
 export function NumberField({ label, value, onCommit, minimum = -100000, step = 'any', title, disabled }) {
   const formatted = Number.isFinite(value) ? String(Number(value.toFixed(3))) : ''
@@ -147,6 +147,19 @@ function PartPanel({ item, onPlacement, onParam, onMove, onRotate, onDelete, onD
 function TubePanel({ route, settings = {}, onTube, workPoint, onWorkPoint, onDelete }) {
   const manual = Array.isArray(settings.waypoints)
   const points = settings.waypoints || route.waypoints || []
+  const locked = route.locked
+  const status = locked ? route.valid ? '已锁定' : '锁定待复核' : route.valid ? '已校验' : '草稿'
+
+  function toggleLock() {
+    if (locked) {
+      const { lock, ...remaining } = settings
+      onTube(remaining)
+    } else {
+      const lock = createTubeLock(route)
+      if (lock) onTube({ ...settings, lock })
+    }
+    onWorkPoint(null)
+  }
   function setPoint(index, coordinate, value) {
     onTube({ ...settings, waypoints: points.map((point, i) => i === index ? point.map((old, j) => j === coordinate ? value : old) : point) })
   }
@@ -165,15 +178,20 @@ function TubePanel({ route, settings = {}, onTube, workPoint, onWorkPoint, onDel
     onWorkPoint(null)
   }
   return <div className="cad-inspector">
-    <div className="cad-section-title"><h2>水管</h2><span>{route.valid ? '已校验' : '草稿'}</span></div>
+    <div className="cad-section-title"><h2>水管</h2><span>{status}</span></div>
     <p className="cad-muted">{route.name}</p>
     <div className="cad-panel-summary">
-      <span>裁管长度 <strong>{mm(route.cutLength)}</strong></span>
+      <span>{locked && !route.valid ? '原裁管长度' : '裁管长度'} <strong>{mm(route.cutLength)}</strong></span>
       <span>弯曲半径 ≥ <strong>{mm(route.profile.minBendRadius)}</strong></span>
     </div>
     {!route.valid && <ul className="cad-tube-issues">{route.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
+    <div className="cad-panel-actions">
+      <button type="button" onClick={toggleLock} disabled={!locked && !route.valid}>{locked ? '解除锁定' : '锁定管路'}</button>
+    </div>
+    {locked && <p className="cad-muted">{route.valid ? '管形和裁管长度已保留。解除后可调整管材或路径。'
+      : '保留原管形和长度。恢复安装条件，或解除锁定后调整路径。'}</p>}
     <label className="cad-field cad-full"><span>管材规格</span>
-      <select value={settings.profile || route.profile.id} onChange={event => {
+      <select disabled={locked} value={settings.profile || route.profile.id} onChange={event => {
         const { outerDiameter, innerDiameter, minBendRadius, ...rest } = settings
         onTube({ ...rest, profile: event.target.value })
       }}>{Object.values(TUBE_PROFILES).map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}</select>
@@ -182,20 +200,20 @@ function TubePanel({ route, settings = {}, onTube, workPoint, onWorkPoint, onDel
       <summary>管材尺寸与弯曲约束</summary>
       <div className="cad-fields">
         {[['outerDiameter', '外径'], ['innerDiameter', '内径'], ['minBendRadius', '最小半径']].map(([key, label]) =>
-          <NumberField key={key} label={label} value={route.profile[key]} minimum={0.1}
+          <NumberField key={key} label={label} value={route.profile[key]} minimum={0.1} disabled={locked}
             onCommit={value => onTube({ ...settings, [key]: value })} />)}
       </div>
     </details>
-    <div className="cad-section-title cad-path-title"><h3>路径</h3><span>{manual ? '手动' : '自动'}</span></div>
-    <div className="cad-panel-actions">
+    <div className="cad-section-title cad-path-title"><h3>路径</h3><span>{locked ? '已锁定' : manual ? '手动' : '自动'}</span></div>
+    {!locked && <div className="cad-panel-actions">
       <button type="button" onClick={auto} disabled={!manual}>自动布管</button>
       {manual ? <button type="button" onClick={addPoint}>添加路径点</button>
         : <button type="button" onClick={() => {
           if (!points.length) addPoint()
           else { onTube({ ...settings, waypoints: points }); onWorkPoint(0) }
         }}>手动编辑</button>}
-    </div>
-    {manual && points.map((point, index) => <div key={index} className={`cad-waypoint ${workPoint === index ? 'active' : ''}`}>
+    </div>}
+    {!locked && manual && points.map((point, index) => <div key={index} className={`cad-waypoint ${workPoint === index ? 'active' : ''}`}>
       <div className="cad-waypoint-head">
         <button type="button" onClick={() => onWorkPoint(index)}>路径点 {index + 1}</button>
         <button type="button" className="danger" onClick={() => {
@@ -228,7 +246,9 @@ export function AssemblyChecks({ scene, onLocate }) {
     {routes.length > 0 && <><h3>水管 · {routes.length}</h3>
       <div className="cad-check-list">
         {routes.map(route => <button key={route.edge.id} type="button" onClick={() => onLocate(route.edge.id)}>
-          {route.name}<span>{route.valid ? mm(route.cutLength) : '需调整'}</span>
+          {route.name}<span>{route.locked
+            ? route.valid ? `已锁定 · ${mm(route.cutLength)}` : `锁定待复核 · 原裁管 ${mm(route.cutLength)}`
+            : route.valid ? mm(route.cutLength) : '需调整'}</span>
         </button>)}
       </div></>}
   </div>

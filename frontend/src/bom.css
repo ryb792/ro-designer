@@ -9,3 +9,4 @@
 .bom-cut-details li > div { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
 .bom-cut-details li > div button { padding: 0; border-color: transparent; color: #24557e; background: transparent; }
 .bom-cut-details small { display: block; margin-top: 3px; color: var(--muted); }
+.bom-cut-details .bom-cut-locked { color: #83500c; }

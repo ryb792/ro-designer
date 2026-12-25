@@ -11,25 +11,32 @@ function downloadCutList(rows) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-const profileText = spec => `外径 ${spec.outerDiameter} · 内径 ${spec.innerDiameter} · 最小弯曲半径 ${spec.minBendRadius} mm`
+const profileText = spec => [spec.outerDiameter, spec.innerDiameter, spec.minBendRadius].every(Number.isFinite)
+  ? `外径 ${spec.outerDiameter} · 内径 ${spec.innerDiameter} · 最小弯曲半径 ${spec.minBendRadius} mm`
+  : '管材规格待复核'
 const tubeName = diameter => {
   const nominal = diameter === 6.35 ? ' 2分' : diameter === 9.525 ? ' 3分' : ''
   return `PE管${nominal} · Ø${diameter} mm`
 }
 
-function CutList({ rows, draftCount, onLocate }) {
+function CutList({ rows, draftCount, lockedConflictCount, onLocate }) {
   const validCount = rows.length - draftCount
+  const unlockedDrafts = draftCount - lockedConflictCount
+  const lockedReady = rows.filter(row => row.locked && row.valid).length
   return <section className="bom-cut-list">
     <div className="cad-section-title">
       <h2>裁管清单</h2>
       <button type="button" disabled={!validCount} onClick={() => downloadCutList(rows)}>导出 CSV</button>
     </div>
     <p className="cad-muted">
-      {validCount} 段已校验{draftCount ? ` · ${draftCount} 段草稿未计入裁管和用料` : ''}
+      {validCount} 段已校验{lockedReady > 0 && `（${lockedReady} 段已锁定）`}
+      {unlockedDrafts > 0 && ` · ${unlockedDrafts} 段草稿`}
+      {lockedConflictCount > 0 && ` · ${lockedConflictCount} 段锁定待复核`}
     </p>
+    {draftCount > 0 && <p className="cad-muted">裁管导出和材料汇总仅计入已校验的管段。</p>}
     {rows.length === 0
       ? <p className="cad-muted">在三维工作台接管后生成清单。</p>
-      : <details className="bom-cut-details" open={rows.length <= 5}>
+      : <details className="bom-cut-details" open={rows.length <= 5 || lockedConflictCount > 0}>
         <summary>逐段尺寸和端口</summary>
         <ol>
           {rows.map(row => <li key={row.id}>
@@ -37,10 +44,17 @@ function CutList({ rows, draftCount, onLocate }) {
               {onLocate
                 ? <button type="button" aria-label={`定位管段 ${row.tag}`} title="在装配中定位" onClick={() => onLocate(row.id)}>{row.tag}</button>
                 : <span>{row.tag}</span>}
-              <strong>{row.valid ? `${row.cutLength.toFixed(1)} mm` : '待校验'}</strong>
+              <strong className={row.locked ? 'bom-cut-locked' : undefined}>
+                {row.valid
+                  ? `${row.cutLength.toFixed(1)} mm${row.locked ? ' · 已锁定' : ''}`
+                  : row.locked ? '锁定待复核' : '待校验'}
+              </strong>
             </div>
             <span>{row.from} → {row.to}</span>
             <small>{profileText(row)}</small>
+            {row.originalCutLength !== null && <small className="bom-cut-locked">
+              原裁切 {row.originalCutLength.toFixed(1)} mm，仅供复核
+            </small>}
           </li>)}
         </ol>
       </details>}

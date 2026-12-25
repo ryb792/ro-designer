@@ -24,6 +24,24 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const vector = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite)
 const nonnegative = n => Number.isFinite(n) && n >= 0
 const millimeters = n => `${Number(n.toFixed(2))} mm`
+const sameNumber = (a, b) => Math.abs(a - b) <= EPS
+const samePoint = (a, b) => distance(a, b) <= EPS
+
+function validProfile(profile) {
+  const { outerDiameter, innerDiameter, minBendRadius, clearance } = profile || {}
+  return Number.isFinite(outerDiameter) && Number.isFinite(innerDiameter) &&
+    Number.isFinite(minBendRadius) && innerDiameter > 0 && innerDiameter < outerDiameter &&
+    minBendRadius > outerDiameter / 2 && nonnegative(clearance ?? 1)
+}
+
+function validPortLocation(port) {
+  return vector(port?.position) && vector(port?.normal) && magnitude(port.normal) > EPS &&
+    nonnegative(port.insertionDepth ?? 0) && nonnegative(port.straightLength ?? 0)
+}
+
+function preparePort(port) {
+  return { ...port, normal: unit(port.normal), straightLength: port.straightLength ?? 0 }
+}
 
 function simplify(points) {
   const simplified = []
@@ -295,13 +313,11 @@ export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] 
     valid: false, issues: [issue], points: geometry?.points ?? [],
     length: null, cutLength: null, waypoints: pathControls, minBendRadius: radius ?? null,
   })
-  if (!Number.isFinite(diameter) || !Number.isFinite(radius) || !Number.isFinite(profile?.innerDiameter) ||
-      profile.innerDiameter <= 0 || profile.innerDiameter >= diameter || radius <= diameter / 2 || !nonnegative(clearance)) {
+  if (!validProfile(profile)) {
     return invalid('请填写有效的管外径、内径、最小弯曲半径和装配间隙')
   }
   for (const port of [start, end]) {
-    if (!vector(port?.position) || !vector(port?.normal) || magnitude(port.normal) <= EPS ||
-        !nonnegative(port.insertionDepth ?? 0) || !nonnegative(port.straightLength ?? 0)) return invalid('接口坐标、方向或插入尺寸无效')
+    if (!validPortLocation(port)) return invalid('接口坐标、方向或插入尺寸无效')
     if (port.fitting === 'thread') return invalid('螺纹接口需先安装匹配的快接转接头')
     if (port.medium === 'electric') return invalid('电气端子不能连接水管')
     if (!Number.isFinite(port.outerDiameter) || Math.abs(port.outerDiameter - diameter) > 0.01) {
@@ -310,9 +326,8 @@ export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] 
   }
   if (pathControls.some(p => !vector(p))) return invalid('路径点坐标无效')
 
-  const prepare = port => ({ ...port, normal: unit(port.normal), straightLength: port.straightLength ?? 0 })
-  start = prepare(start)
-  end = prepare(end)
+  start = preparePort(start)
+  end = preparePort(end)
   const bodyRadius = diameter / 2
   const obstaclesToCheck = obstacles.map(prepareObstacle).filter(Boolean)
   let best = null
@@ -330,7 +345,7 @@ export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] 
       if (!preview || geometry.length < preview.length) { preview = geometry; issue = collision }
       return
     }
-    best = geometry
+    best = { ...geometry, originalCorners: corners.slice(1, -1) }
   }
 
   if (manual) {
@@ -392,7 +407,102 @@ export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] 
     length: best.length,
     cutLength: best.length + (start.insertionDepth ?? 0) + (end.insertionDepth ?? 0),
     waypoints: manual ? pathControls : best.corners,
+    corners: best.originalCorners,
     minBendRadius: radius,
     sampleError: best.sampleError,
   }
+}
+
+function copyLockPort(port) {
+  return {
+    position: [...port.position],
+    normal: [...port.normal],
+    componentId: port.componentId ?? null,
+    id: port.id ?? null,
+    medium: port.medium ?? 'water',
+    fitting: port.fitting ?? null,
+    outerDiameter: port.outerDiameter,
+    insertionDepth: port.insertionDepth ?? 0,
+    straightLength: port.straightLength ?? 0,
+  }
+}
+
+const pointList = points => Array.isArray(points) && points.every(vector)
+const validTubePoints = points => pointList(points) && points.length >= 2
+const positiveLength = length => Number.isFinite(length) && length > EPS
+
+export function createTubeLock(route) {
+  if (!route?.valid || !validProfile(route.profile) || !validTubePoints(route.points) ||
+      !pointList(route.corners) || !positiveLength(route.length) || !positiveLength(route.cutLength) ||
+      !nonnegative(route.sampleError) || !validPortLocation(route.start) || !validPortLocation(route.end)) return null
+  return {
+    version: 1,
+    start: copyLockPort(route.start),
+    end: copyLockPort(route.end),
+    profile: { ...route.profile },
+    corners: route.corners.map(point => [...point]),
+    points: route.points.map(point => [...point]),
+    length: route.length,
+    cutLength: route.cutLength,
+    sampleError: route.sampleError,
+  }
+}
+
+export function tubeLockObstacle(lock, id, name) {
+  if (!validTubePoints(lock?.points) || !validProfile(lock?.profile)) return null
+  return {
+    id, name, points: lock.points, radius: lock.profile.outerDiameter / 2,
+    sampleError: nonnegative(lock.sampleError) ? lock.sampleError : ARC_ERROR,
+  }
+}
+
+function lockPortIssue(saved, current, label) {
+  if (!validPortLocation(current)) return `${label}接口缺失或尺寸无效`
+  if (!samePoint(saved.position, current.position) || !samePoint(unit(saved.normal), unit(current.normal))) {
+    return `${label}接口的位置或朝向已改变`
+  }
+  const now = copyLockPort(current)
+  if (saved.componentId !== now.componentId || saved.id !== now.id || saved.fitting !== now.fitting ||
+      saved.medium !== now.medium || !sameNumber(saved.outerDiameter, now.outerDiameter) ||
+      !sameNumber(saved.insertionDepth, now.insertionDepth) || !sameNumber(saved.straightLength, now.straightLength)) {
+    return `${label}接口的规格已改变`
+  }
+  return ''
+}
+
+export function validateTubeLock({ lock, start, end, profile, obstacles = [] }) {
+  const savedProfile = validProfile(lock?.profile) ? lock.profile : profile
+  const savedPoints = validTubePoints(lock?.points) ? lock.points : []
+  const fixed = {
+    locked: true, profile: savedProfile, points: savedPoints, waypoints: [],
+    length: positiveLength(lock?.length) ? lock.length : null,
+    cutLength: positiveLength(lock?.cutLength) ? lock.cutLength : null,
+    sampleError: nonnegative(lock?.sampleError) ? lock.sampleError : ARC_ERROR,
+    minBendRadius: savedProfile?.minBendRadius ?? null,
+  }
+  const unreadable = { ...fixed, valid: false, issues: ['锁定的管形数据不完整或已损坏，请复核这根管路'] }
+  if (lock?.version !== 1 || !validProfile(lock.profile) || !savedPoints.length || !pointList(lock.corners) ||
+      !validPortLocation(lock.start) || !validPortLocation(lock.end) || fixed.length == null ||
+      fixed.cutLength == null || !nonnegative(lock.sampleError)) return unreadable
+
+  const savedStart = preparePort(lock.start)
+  const savedEnd = preparePort(lock.end)
+  const radius = savedProfile.minBendRadius
+  const geometry = buildGeometry([savedStart.position, ...lock.corners, savedEnd.position], savedStart, savedEnd, radius)
+  const expectedCut = geometry.length + (lock.start.insertionDepth ?? 0) + (lock.end.insertionDepth ?? 0)
+  if (geometry.issue || !sameNumber(geometry.length, lock.length) || !sameNumber(expectedCut, lock.cutLength) ||
+      !sameNumber(geometry.sampleError, lock.sampleError) || geometry.points.length !== savedPoints.length ||
+      !geometry.points.every((point, i) => samePoint(point, savedPoints[i]))) return unreadable
+
+  const startIssue = lockPortIssue(lock.start, start, '起点')
+  const endIssue = lockPortIssue(lock.end, end, '终点')
+  const issues = [startIssue, endIssue].filter(Boolean)
+  if (!validProfile(profile) || !['outerDiameter', 'innerDiameter', 'minBendRadius'].every(key => sameNumber(savedProfile[key], profile[key])) ||
+      !sameNumber(savedProfile.clearance ?? 1, profile.clearance ?? 1)) issues.push('管材规格或装配间隙已改变')
+  const collision = checkCollisions(geometry,
+    startIssue ? { ...savedStart, componentId: null } : savedStart,
+    endIssue ? { ...savedEnd, componentId: null } : savedEnd,
+    obstacles.map(prepareObstacle).filter(Boolean), savedProfile.outerDiameter / 2, savedProfile.clearance ?? 1)
+  if (collision) issues.push(collision)
+  return { ...fixed, valid: !issues.length, issues }
 }

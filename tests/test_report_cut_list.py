@@ -46,6 +46,23 @@ class ReportCutListTests(unittest.TestCase):
         self.assertTrue(pdf.startswith(b"%PDF-"))
         self.assertIn(["PE管 2分", "0.600 m", 1, 1, "smzdm 250元DIY 行情"], tables.call_args.args[0])
 
+    def test_pdf_flags_conflicted_locks_and_counts_only_ready_locks(self):
+        library = json.loads((BACKEND / "data" / "components.json").read_text(encoding="utf-8"))
+        ready = {"tag": "T-READY", "locked": True, "from": "泵", "to": "快接阀",
+                 "outerDiameter": 6.35, "innerDiameter": 4.318, "minBendRadius": 25.4, "cutLength": 800}
+        conflict = {**ready, "tag": "T-REVIEW", "valid": False, "cutLength": 2100}
+        with (patch.object(report, "_table", wraps=report._table) as tables,
+              patch.object(report, "Paragraph", wraps=report.Paragraph) as paragraphs):
+            pdf = report.build_report({
+                "assembly_cut": {"draftCount": 1, "lockedConflictCount": 1, "routes": [ready, conflict]},
+            }, library)
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        report_rows = {call.args[0][0][0]: call.args[0] for call in tables.call_args_list}
+        self.assertIn("0.800 m", report_rows["配件"][1])
+        self.assertEqual(report_rows["管段编号"][1][0], "T-READY · 已锁定")
+        self.assertNotIn("T-REVIEW", str(report_rows))
+        self.assertTrue(any("2 段已锁定水管待复核" in call.args[0] for call in paragraphs.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()

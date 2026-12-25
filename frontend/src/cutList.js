@@ -36,9 +36,11 @@ export function buildCutList(nodes, routes) {
   const endpoint = port => `${names.get(port.componentId)} · ${port.label || port.id}`
   const groups = new Map()
   const rows = allRoutes.map(route => {
-    const spec = Object.fromEntries(specFields.map(key => [key, route.profile[key]]))
-    const valid = route.valid && Number.isFinite(route.cutLength) && route.cutLength > 0 &&
+    const spec = Object.fromEntries(specFields.map(key => [key, route.profile?.[key]]))
+    const hasLength = Number.isFinite(route.cutLength) && route.cutLength > 0
+    const valid = route.valid && hasLength &&
       Object.values(spec).every(value => Number.isFinite(value) && value > 0)
+    const locked = route.locked === true
     if (valid) {
       const key = JSON.stringify(spec)
       const stock = groups.get(key) || { key, ...spec, cutLength: 0, count: 0 }
@@ -49,7 +51,8 @@ export function buildCutList(nodes, routes) {
     return {
       id: route.edge.id, tag: routeTag(route.edge.id),
       from: endpoint(route.start), to: endpoint(route.end),
-      ...spec, valid, cutLength: valid ? route.cutLength : null,
+      ...spec, valid, locked, cutLength: valid ? route.cutLength : null,
+      originalCutLength: locked && !valid && hasLength ? route.cutLength : null,
     }
   })
   return {
@@ -57,6 +60,7 @@ export function buildCutList(nodes, routes) {
     groups: Array.from(groups.values()).sort((a, b) => a.outerDiameter - b.outerDiameter ||
       a.innerDiameter - b.innerDiameter || a.minBendRadius - b.minBendRadius),
     draftCount: rows.filter(row => !row.valid).length,
+    lockedConflictCount: rows.filter(row => row.locked && !row.valid).length,
   }
 }
 
