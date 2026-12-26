@@ -1,11 +1,15 @@
 import React, { useState } from 'react'
 import { simulate } from './api.js'
+import { measuredFlow, measurementDifference } from './measurements.js'
 
 // ---------- 工况快捷 ----------
-export function ScenarioBar({ nodes, setNodes, onRun, busy }) {
+export function ScenarioBar({ nodes, setNodes, onRun, busy, assembly = false }) {
   function findComp(cid) { return nodes.find(n => n.data.compId === cid) }
-  function setParam(cid, key, value) {
-    setNodes(nds => nds.map(n => n.data.compId === cid
+  function param(node, key) {
+    return node?.data.params[key] ?? node?.data.compDef.params.find(def => def.key === key)?.default
+  }
+  function setParam(node, key, value) {
+    setNodes(nds => nds.map(n => n.id === node.id
       ? { ...n, data: { ...n.data, params: { ...n.data.params, [key]: value } } } : n))
   }
   const faucet = findComp('faucet')
@@ -13,32 +17,33 @@ export function ScenarioBar({ nodes, setNodes, onRun, busy }) {
   const flush = findComp('flush_kit')
   const tank = findComp('tank')
   const ctl = findComp('controller')
+  const faucetOpen = param(faucet, 'open_pct') > 0
+  const pumpOn = !!param(pump, 'on')
+  const flushOpen = param(flush, 'open_pct') > 0
+  const tankConnected = param(tank, 'mode') === 'charging'
+  const action = param(ctl, 'action')
   const btn = (label, enabled, onClick, active) => (
     <button disabled={!enabled || busy}
             className={`scn-btn ${active ? 'active' : ''}`}
             onClick={onClick}>{label}</button>
   )
   return (
-    <div className="scenbar">
+    <div className={`scenbar${assembly ? ' scenbar-assembly' : ''}`}>
       <span className="muted">工况：</span>
-      {btn(faucet ? (faucet.data.params.open_pct > 0 ? '龙头：开' : '龙头：关') : '龙头（未放元件）',
-           !!faucet, () => setParam('faucet', 'open_pct', faucet.data.params.open_pct > 0 ? 0 : 100),
-           faucet && faucet.data.params.open_pct > 0)}
-      {btn(pump ? (pump.data.params.on ? '泵：开' : '泵：关') : '泵（未放元件）',
-           !!pump, () => setParam('pump', 'on', !pump.data.params.on),
-           pump && pump.data.params.on)}
-      {btn(flush ? (flush.data.params.open_pct > 0 ? '冲洗：开' : '冲洗：关') : '冲洗（未放元件）',
-           !!flush, () => setParam('flush_kit', 'open_pct', flush.data.params.open_pct > 0 ? 0 : 100),
-           flush && flush.data.params.open_pct > 0)}
-      {btn(tank ? (tank.data.params.mode === 'charging' ? '桶：充桶中' : '桶：断开') : '桶（未放元件）',
-           !!tank, () => setParam('tank', 'mode', tank.data.params.mode === 'charging' ? 'closed' : 'charging'),
-           tank && tank.data.params.mode === 'charging')}
-      {btn(ctl ? ({ make_water: '电脑板：制水', flushing: '电脑板：冲洗', pure_flush: '电脑板：纯水冲洗', standby: '电脑板：待机' }[ctl.data.params.action] || '电脑板') : '电脑板（未放）',
-           !!ctl, () => setParam('controller', 'action',
-             { make_water: 'flushing', flushing: 'pure_flush', pure_flush: 'standby', standby: 'make_water' }[ctl.data.params.action] || 'make_water'),
+      {faucet && btn(faucetOpen ? '龙头：开' : '龙头：关',
+           true, () => setParam(faucet, 'open_pct', faucetOpen ? 0 : 100), faucetOpen)}
+      {pump && btn(pumpOn ? '泵手动：开' : '泵手动：关',
+           true, () => setParam(pump, 'on', !pumpOn), pumpOn)}
+      {flush && btn(flushOpen ? '冲洗手动：开' : '冲洗手动：关',
+           true, () => setParam(flush, 'open_pct', flushOpen ? 0 : 100), flushOpen)}
+      {tank && btn(tankConnected ? '桶：接入' : '桶：断开',
+           true, () => setParam(tank, 'mode', tankConnected ? 'closed' : 'charging'), tankConnected)}
+      {ctl && btn({ make_water: '电脑板：制水', flushing: '电脑板：冲洗', pure_flush: '电脑板：纯水冲洗', standby: '电脑板：待机' }[action] || '电脑板',
+           true, () => setParam(ctl, 'action',
+             { make_water: 'flushing', flushing: 'pure_flush', pure_flush: 'standby', standby: 'make_water' }[action] || 'make_water'),
            false)}
       <button className="run-btn" onClick={onRun} disabled={busy}>
-        {busy ? '计算中…' : '▶ 仿真'}
+        {busy ? '计算中…' : assembly ? '按装配管长仿真' : '▶ 仿真'}
       </button>
     </div>
   )
@@ -141,40 +146,43 @@ export function ScanPanel({ graph, lib, disabled }) {
 
 // ---------- 实测校准 ----------
 export function Calibration({ summary }) {
-  const [real, setReal] = useState({ feedTds: '', pureTds: '', flow: '', flowUnit: 'lmin' })
+  const [real, setReal] = useState({ feedTds: '', pressure: '', temperature: '', pureTds: '', flow: '', flowUnit: 'lmin' })
   const simTds = summary?.perm_tds_ppm
   const simQ = summary?.perm_flow_lmin
-  const realQ = real.flow === '' ? null
-    : (real.flowUnit === 'cup' ? 0.25 / (parseFloat(real.flow) || 1) : parseFloat(real.flow))
-  const dev = (sim, real) => (sim != null && real) ? ((sim - real) / real * 100) : null
-  const dTds = dev(simTds, parseFloat(real.pureTds))
-  const dQ = dev(simQ, realQ)
-  const Dev = ({ d }) => d == null ? null : (
-    <span className={Math.abs(d) <= 10 ? 'ok' : 'bad'}>
-      偏差 {d > 0 ? '+' : ''}{d.toFixed(1)}% {Math.abs(d) <= 10 ? '✓ 达标(<10%)' : '✗ 超出 10%'}
-    </span>
-  )
+  const realQ = measuredFlow(real.flow, real.flowUnit)
+  const dTds = measurementDifference(simTds, real.pureTds === '' ? null : Number(real.pureTds))
+  const dQ = measurementDifference(simQ, realQ)
   return (
     <div className="calib">
-      <div className="sec-title">实测校准（MVP 验收：误差 &lt;10%）</div>
+      <div className="sec-title">实测对照</div>
       <div className="calib-grid">
-        <label>实测进水 TDS (ppm，记录用)
-          <input type="number" value={real.feedTds} placeholder="如 300"
+        <label>实测进水 TDS（ppm）
+          <input type="number" min="0" value={real.feedTds} placeholder="如 300"
                  onChange={e => setReal(r => ({ ...r, feedTds: e.target.value }))} />
         </label>
+        <div className="calib-line row">
+          <label>实测进水压力（bar）
+            <input type="number" min="0" step="any" value={real.pressure}
+                   onChange={e => setReal(r => ({ ...r, pressure: e.target.value }))} />
+          </label>
+          <label>实测水温（°C）
+            <input type="number" step="any" value={real.temperature}
+                   onChange={e => setReal(r => ({ ...r, temperature: e.target.value }))} />
+          </label>
+        </div>
         <label>实测纯水 TDS (ppm)
-          <input type="number" value={real.pureTds} placeholder="如 8"
+          <input type="number" min="0" value={real.pureTds} placeholder="如 8"
                  onChange={e => setReal(r => ({ ...r, pureTds: e.target.value }))} />
         </label>
         <div className="calib-line">
           <span className="muted">纯水 TDS：</span>仿真 {simTds ?? '—'} ppm
-          <Dev d={dTds} />
+          <Difference value={dTds} unit="ppm" />
         </div>
         <label>实测产水流量
           <div className="row">
-            <input type="number" step="any" value={real.flow} placeholder="数值"
+            <input type="number" step="any" min="0" value={real.flow} placeholder="数值"
                    onChange={e => setReal(r => ({ ...r, flow: e.target.value }))} />
-            <select value={real.flowUnit} onChange={e => setReal(r => ({ ...r, flowUnit: e.target.value }))}>
+            <select aria-label="实测流量单位" value={real.flowUnit} onChange={e => setReal(r => ({ ...r, flowUnit: e.target.value }))}>
               <option value="lmin">L/min</option>
               <option value="cup">秒接满250ml杯</option>
             </select>
@@ -182,12 +190,21 @@ export function Calibration({ summary }) {
         </label>
         <div className="calib-line">
           <span className="muted">产水流量：</span>仿真 {simQ ?? '—'} L/min
-          <Dev d={dQ} />
+          {realQ != null && <div>实测 {Number(realQ.toFixed(3))} L/min</div>}
+          <Difference value={dQ} unit="L/min" />
         </div>
       </div>
-      <div className="muted small">依据方案验收标准：仿真与实测偏差 &lt;10% 即通过。量杯法：250ml 杯 n 秒接满 → 流量 = 15/n L/min。</div>
+      <div className="muted small">请在同一进水压力、水温、TDS 和龙头／桶工况下比较。上方进水条件用于记录。250 mL 量杯接满用时 n 秒，流量为 15/n L/min。</div>
     </div>
   )
+}
+
+function Difference({ value, unit }) {
+  if (!value) return null
+  const signed = number => `${number > 0 ? '+' : ''}${Number(number.toFixed(3))}`
+  return <div className="muted">仿真减实测 {signed(value.absolute)} {unit}
+    {value.percent != null && `（${signed(value.percent)}%）`}
+  </div>
 }
 
 // ---------- 控制逻辑面板 ----------
@@ -245,10 +262,10 @@ function ControlPanel({ control }) {
 }
 
 // ---------- 主结果面板 ----------
-export default function Results({ result, graph, lib, nodes }) {
+export default function Results({ result, graph, lib, assembly = false }) {
   const [tab, setTab] = useState('summary')
   if (!result) {
-    return <div className="results empty"><p>点击「▶ 仿真」查看结果。</p></div>
+    return <div className="results empty"><p>选择工况后运行稳态仿真。</p></div>
   }
   if (!result.ok) {
     return (
@@ -266,13 +283,17 @@ export default function Results({ result, graph, lib, nodes }) {
         {['summary', 'control', 'nodes', 'checks', 'scan', 'calib'].map(t => (
           <button key={t} className={tab === t ? 'active' : ''}
                   onClick={() => setTab(t)}>
-            {{ summary: '总览', control: '控制', nodes: '压力/流量', checks: '检查项', scan: '扫描测试', calib: '实测校准' }[t]}
+            {{ summary: '总览', control: '控制', nodes: '压力/流量', checks: '检查项', scan: '扫描测试', calib: '实测对照' }[t]}
           </button>
         ))}
       </div>
 
       {tab === 'control' && <ControlPanel control={result.control} />}
 
+      {tab === 'summary' && <p className="sim-context">
+        {assembly ? '三维装配工况，使用已校验管长与管内径。' : '原理图工况，使用图中填写的管道参数。'}
+        产水量与 TDS 是基于当前元件参数和进水条件的稳态估算。求解残差衡量方程收敛程度。
+      </p>}
       {tab === 'summary' && (
         <div className="summary-grid">
           <Stat label="产水流量" value={s.perm_flow_lmin} unit="L/min" sub={`≈${gpd.toFixed(0)} GPD 等效`} big />
@@ -284,7 +305,7 @@ export default function Results({ result, graph, lib, nodes }) {
           <Stat label="龙头流量" value={s.faucet_flow_lmin} unit="L/min" />
           <Stat label="泵工况" value={s.pump_q_lmin != null ? `${s.pump_q_lmin} L/min @ ${(s.pump_dp_bar ?? 0)} bar` : '—'}
                 sub="ΔP 为升压（负值表示升压量）" />
-          <Stat label="求解残差" value={result.residual_max?.toExponential(1)} sub="守恒自检 <1e-6 ✓" />
+          <Stat label="求解残差" value={result.residual_max?.toExponential(1)} sub="数值收敛指标" />
           {result.warnings.map((w, i) => <div key={i} className="warn-line">⚠ {w}</div>)}
         </div>
       )}

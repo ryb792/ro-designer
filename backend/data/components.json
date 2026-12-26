@@ -90,7 +90,7 @@
       "model": "regulator",
       "hydro": true,
       "icon": "valve",
-      "desc": "把进水压力钳制在设定值以内，防水锤冲击滤芯与膜。可选件。",
+      "desc": "用于降低下游稳态压力。请按实际减压阀的调压范围和流量选型。",
       "ports": [
         {
           "id": "in",
@@ -480,9 +480,27 @@
           "label": "标定测试压力",
           "unit": "bar",
           "default": 4.14,
-          "min": 2.0,
-          "max": 8.0,
-          "desc": "厂家测试工况进膜压力：1812 家用膜典型 60psi≈4.14bar；3013 汇通标称 0.69MPa≈6.9bar"
+          "min": 0.1,
+          "max": 20.0,
+          "desc": "额定通量对应的厂家测试进膜压力。通用默认值为 4.14 bar，按选定膜的规格填写。"
+        },
+        {
+          "key": "test_tds_ppm",
+          "label": "标定测试进水 TDS",
+          "unit": "ppm",
+          "default": 500,
+          "min": 0,
+          "max": 10000,
+          "desc": "与额定通量和测试压力对应的进水 TDS。沿用通用默认值 500 ppm，厂家规格可能不同。"
+        },
+        {
+          "key": "p_max_bar",
+          "label": "允许的最高膜进水压力",
+          "unit": "bar",
+          "default": 0,
+          "min": 0,
+          "max": 30,
+          "desc": "填膜与膜壳允许值中较低的一个。0 表示未填写上限。"
         },
         {
           "key": "rejection",
@@ -1830,6 +1848,109 @@
         "unit_price": 15,
         "source": "smzdm DIY 纯水冲洗改造行情 2026-12",
         "note": "与浓水侧冲洗阀不同：本阀串接在纯水侧通路"
+      }
+    },
+    {
+      "id": "drain_saddle",
+      "name": "废水排水夹（2分快接）",
+      "category": "storage",
+      "model": "orifice",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "将废水管接入水槽下水管的鞍形排水夹。与有出水口的串联废水限流器搭配，水力按接近大气压的排水末端计算。",
+      "ports": [
+        { "id": "in", "label": "废水入", "side": "left", "dir": "in" }
+      ],
+      "params": [
+        { "key": "q_rated", "label": "排水标定流量", "unit": "L/min", "default": 2.0, "min": 0.1, "max": 10 },
+        { "key": "dp_rated", "label": "排水标定压差", "unit": "bar", "default": 0.02, "min": 0.001, "max": 0.5 }
+      ],
+      "bom": {
+        "item": "带 2 分快接口的废水排水夹",
+        "qty_mode": "per_unit",
+        "unit_price": 8,
+        "source": "示例预算，按下水管外径选型后询价"
+      }
+    },
+    {
+      "id": "inline_restrictor",
+      "name": "串联废水限流器（双2分）",
+      "category": "pump_valve",
+      "model": "kq2",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "两个端口均为 2 分快接。出水侧继续布管至排水夹，可按厂家标定压差和流量调整阻力。",
+      "ports": [
+        { "id": "in", "label": "入", "side": "left", "dir": "in" },
+        { "id": "out", "label": "出", "side": "right", "dir": "out" }
+      ],
+      "params": [
+        { "key": "q_rated", "label": "标定流量", "unit": "L/min", "default": 0.3, "min": 0.04, "max": 2 },
+        { "key": "dp_rated", "label": "标定压差", "unit": "bar", "default": 4.0, "min": 0.1, "max": 10 }
+      ],
+      "bom": {
+        "item": "双 2 分串联废水限流器",
+        "qty_mode": "per_unit",
+        "unit_price": 8,
+        "source": "示例预算，按流量规格询价"
+      }
+    },
+    {
+      "id": "mounting_clip",
+      "name": "膜壳与后置滤芯安装卡扣",
+      "category": "fitting",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "bracket",
+      "desc": "将圆柱形膜壳或 T33 固定在底板，按外径选择对应卡扣。圆弧内侧为预留安装位。",
+      "ports": [],
+      "params": [],
+      "bom": {
+        "item": "圆柱滤芯安装卡扣",
+        "qty_mode": "per_unit",
+        "unit_price": 3,
+        "source": "示例预算，按壳体外径选型后询价"
+      }
+    },
+    {
+      "id": "bulkhead_union",
+      "name": "穿板直通（双2分快接）",
+      "category": "fitting",
+      "model": "merge",
+      "hydro": true,
+      "icon": "union",
+      "desc": "两端接 2 分 PE 管，中间的锁紧螺母用于固定在开孔面板上。",
+      "ports": [
+        { "id": "in", "label": "端口一", "side": "left", "dir": "any" },
+        { "id": "out", "label": "端口二", "side": "right", "dir": "any" }
+      ],
+      "params": [],
+      "bom": {
+        "item": "双 2 分穿板直通",
+        "qty_mode": "per_unit",
+        "unit_price": 8,
+        "source": "示例预算，按面板开孔与厚度选型后询价"
+      }
+    },
+    {
+      "id": "reducing_tee",
+      "name": "异径三通（3分主路、2分支路）",
+      "category": "fitting",
+      "model": "merge",
+      "hydro": true,
+      "icon": "tee",
+      "desc": "两侧主路为 3 分快接，垂直支路为 2 分快接。",
+      "ports": [
+        { "id": "p1", "label": "主路一", "side": "left", "dir": "any" },
+        { "id": "p2", "label": "主路二", "side": "right", "dir": "any" },
+        { "id": "p3", "label": "支路", "side": "bottom", "dir": "any" }
+      ],
+      "params": [],
+      "bom": {
+        "item": "3 分×3 分×2 分异径三通",
+        "qty_mode": "per_unit",
+        "unit_price": 6,
+        "source": "示例预算，按管径选型后询价"
       }
     }
   ]

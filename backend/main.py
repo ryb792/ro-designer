@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 """FastAPI 后端入口：仿真 API + 元件库 + 方案存取 + PDF 报告 + 静态托管前端"""
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
+from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
@@ -15,9 +19,14 @@ sys.path.insert(0, str(BASE))
 import solver  # noqa: E402
 
 DATA_DIR = BASE / "data"
-SCHEMES_DIR = DATA_DIR / "schemes"
+SCHEMES_DIR = Path(os.environ.get("RO_DESIGNER_SCHEMES_DIR") or DATA_DIR / "schemes")
 SCHEMES_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR = BASE / "static"
+SCHEMES_LOCK = Lock()
+UNSAFE_FILENAME_CHARS = '\\/:*?"<>|'
+WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
 
 LIB = json.loads((DATA_DIR / "components.json").read_text(encoding="utf-8"))
 
@@ -25,8 +34,8 @@ app = FastAPI(title="净水器设计器 API", version="1.0")
 
 
 class GraphModel(BaseModel):
-    nodes: list = []
-    edges: list = []
+    nodes: list[dict] = Field(default_factory=list)
+    edges: list[dict] = Field(default_factory=list)
 
 
 @app.get("/api/components")
@@ -37,7 +46,7 @@ def get_components():
 @app.post("/api/simulate")
 def simulate(graph: GraphModel):
     try:
-        result = solver.solve(graph.model_dump(), LIB)
+        result = solver.solve({"nodes": graph.nodes, "edges": graph.edges}, LIB)
     except Exception as e:  # noqa: BLE001
         return JSONResponse(status_code=500, content={
             "ok": False, "error": f"求解器异常：{type(e).__name__}: {e}",
@@ -46,63 +55,108 @@ def simulate(graph: GraphModel):
 
 
 # ---------- 方案存取（JSON 文件，不上数据库） ----------
+def clean_filename(name: str) -> str:
+    return "".join(ch for ch in name if ord(ch) >= 32 and ch not in UNSAFE_FILENAME_CHARS).strip()
+
+
+def scheme_path(name: str) -> Path:
+    if not name.strip(".") or name != clean_filename(name):
+        raise HTTPException(400, "方案名包含文件系统不支持的字符")
+    if name.split(".", 1)[0].rstrip().upper() in WINDOWS_DEVICE_NAMES:
+        raise HTTPException(400, "请选择其他方案名，该名称由 Windows 保留")
+    return SCHEMES_DIR / f"{name}.json"
+
+
 @app.get("/api/schemes")
 def list_schemes():
     items = []
-    for f in sorted(SCHEMES_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            items.append({"name": f.stem, "saved_at": data.get("saved_at", ""),
-                          "node_count": len(data.get("graph", {}).get("nodes", []))})
-        except Exception:  # noqa: BLE001
-            pass
-    return items
+    with SCHEMES_LOCK:
+        for f in SCHEMES_DIR.glob("*.json"):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                items.append((f.stat().st_mtime, {"name": f.stem, "saved_at": data.get("saved_at", ""),
+                                                  "node_count": len(data.get("graph", {}).get("nodes", []))}))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+    return [item for _, item in sorted(items, key=lambda record: record[0], reverse=True)]
 
 
 @app.post("/api/schemes/{name}")
 def save_scheme(name: str, payload: dict):
-    safe = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip()
+    safe = clean_filename(name)
     if not safe:
         raise HTTPException(400, "方案名不能为空")
-    payload["saved_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-    (SCHEMES_DIR / f"{safe}.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    path = scheme_path(safe)
+    saved = {**payload, "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M")}
+    temp_path = SCHEMES_DIR / f".{uuid4().hex}.tmp"
+    try:
+        with temp_path.open("x", encoding="utf-8") as file:
+            json.dump(saved, file, ensure_ascii=False, indent=2, allow_nan=False)
+        with SCHEMES_LOCK:
+            temp_path.replace(path)
+    except ValueError as exc:
+        raise HTTPException(422, "方案含有无法保存的数值") from exc
+    except OSError as exc:
+        raise HTTPException(500, "无法写入方案，请检查保存目录和文件权限") from exc
+    finally:
+        temp_path.unlink(missing_ok=True)
     return {"ok": True, "name": safe}
 
 
 @app.get("/api/schemes/{name}")
 def load_scheme(name: str):
-    f = SCHEMES_DIR / f"{name}.json"
-    if not f.exists():
-        raise HTTPException(404, "方案不存在")
-    return json.loads(f.read_text(encoding="utf-8"))
+    try:
+        with SCHEMES_LOCK:
+            return json.loads(scheme_path(name).read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "方案不存在") from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, "方案文件无法读取") from exc
 
 
 @app.delete("/api/schemes/{name}")
 def delete_scheme(name: str):
-    f = SCHEMES_DIR / f"{name}.json"
-    if f.exists():
-        f.unlink()
+    try:
+        with SCHEMES_LOCK:
+            scheme_path(name).unlink(missing_ok=True)
+    except OSError as exc:
+        raise HTTPException(500, "无法删除方案，请检查文件权限") from exc
     return {"ok": True}
 
 
 # ---------- PDF 报告 ----------
+def download_file(contents, content_type, filename):
+    suffix = Path(filename).suffix
+    return Response(contents, media_type=content_type, headers={
+        "Content-Disposition": f"attachment; filename=\"RO-Designer{suffix}\"; filename*=UTF-8''{quote(filename)}",
+    })
+
+
 @app.post("/api/report")
 def make_report(payload: dict):
-    from urllib.parse import quote
     from report import build_report  # 延迟导入
     try:
         pdf_bytes = build_report(payload, LIB)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"报告生成失败：{type(e).__name__}: {e}")
-    name = payload.get("title") or "净水器设计方案"
-    safe = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip() or "report"
-    # Content-Disposition 头只能 latin-1：ASCII 回退名 + RFC 5987 percent-encoding
-    ascii_name = safe.encode("ascii", "ignore").decode() or "report"
-    return Response(pdf_bytes, media_type="application/pdf",
-                    headers={"Content-Disposition":
-                             f"attachment; filename=\"{ascii_name}\"; "
-                             f"filename*=UTF-8''{quote(safe)}.pdf"})
+    safe = clean_filename(str(payload.get("title") or "净水器设计方案")) or "report"
+    return download_file(pdf_bytes, "application/pdf", f"{safe}.pdf")
+
+
+@app.post("/api/design-export")
+def design_export(payload: dict):
+    from design_export import build_design_export
+
+    title = clean_filename(str(payload.get("title") or ""))[:100].rstrip(". ") or "净水器设计方案"
+    if title.split(".", 1)[0].rstrip().upper() in WINDOWS_DEVICE_NAMES:
+        title = f"RO-{title}"
+    try:
+        filename, content_type, contents = build_design_export(payload, LIB, title)
+    except ValueError as reason:
+        raise HTTPException(422, str(reason)) from reason
+    except Exception as reason:
+        raise HTTPException(500, f"资料生成失败：{reason}") from reason
+    return download_file(contents, content_type, filename)
 
 
 # ---------- 前端静态托管 ----------
@@ -117,9 +171,15 @@ def index():
 
 @app.get("/{path:path}")
 def static_files(path: str):
-    f = STATIC_DIR / path
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(404)
+    f = (STATIC_DIR / path).resolve()
+    if not f.is_relative_to(STATIC_DIR.resolve()):
+        raise HTTPException(404)
     if f.is_file():
         return FileResponse(f)
+    if path.startswith("assets/"):
+        raise HTTPException(404)
     index_html = STATIC_DIR / "index.html"
     if index_html.exists():
         return FileResponse(index_html)  # SPA fallback

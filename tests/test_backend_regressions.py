@@ -1,0 +1,95 @@
+import json
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+import main
+import solver
+from report import build_report
+
+
+def node(node_id, component_id, **params):
+    return {"id": node_id, "component_id": component_id, "params": params}
+
+
+def connect(source, target):
+    return {"from_node": source, "from_port": "out", "to_node": target, "to_port": "in"}
+
+
+class SchemeTests(unittest.TestCase):
+    def test_assembly_and_legacy_scheme_roundtrip(self):
+        assembly = {
+            "version": 1,
+            "cabinet": {"width": 550, "height": 500, "depth": 430},
+            "placements": {"n1": {"position": [100, 40, 70], "rotation": [0, 90, 0]}},
+            "tubes": {"e1": {"waypoints": [[110, 200, 20]], "outerDiameter": 6.35}},
+        }
+        legacy = {"nodes": [node("n1", "inlet")], "edges": []}
+        graph = {**legacy, "assembly": assembly}
+        with tempfile.TemporaryDirectory() as directory, patch.object(main, "SCHEMES_DIR", Path(directory)):
+            name = main.save_scheme(" 水路:样品 ", {"graph": graph})["name"]
+            self.assertEqual(name, "水路样品")
+            self.assertEqual(main.load_scheme(name)["graph"], graph)
+
+            main.save_scheme("旧方案", {"graph": legacy})
+            self.assertEqual(main.load_scheme("旧方案")["graph"], legacy)
+            self.assertEqual({item["node_count"] for item in main.list_schemes()}, {1})
+            main.delete_scheme("旧方案")
+            self.assertEqual([item["name"] for item in main.list_schemes()], [name])
+            with self.assertRaises(HTTPException) as error:
+                main.save_scheme("NUL", {"graph": graph})
+            self.assertEqual(error.exception.status_code, 400)
+
+    def test_concurrent_saves_leave_a_complete_scheme(self):
+        graphs = [{"nodes": [node("n1", "inlet", p_in=value)], "edges": []} for value in range(12)]
+        with tempfile.TemporaryDirectory() as directory, patch.object(main, "SCHEMES_DIR", Path(directory)):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(lambda graph: main.save_scheme("同一方案", {"graph": graph}), graphs))
+            self.assertIn(main.load_scheme("同一方案")["graph"], graphs)
+            self.assertEqual([f.name for f in Path(directory).iterdir()], ["同一方案.json"])
+
+
+class HydraulicTests(unittest.TestCase):
+    def test_model_pipe_diameter_changes_pressure_loss(self):
+        def solve(diameter=None):
+            params = {"inner_diameter_mm": diameter} if diameter is not None else {}
+            graph = {"nodes": [node("inlet", "inlet"), node("tube", "pipe", length_m=3, **params),
+                               node("outlet", "faucet", open_pct=100)],
+                     "edges": [connect("inlet", "tube"), connect("tube", "outlet")]}
+            result = solver.solve(graph, main.LIB)
+            self.assertTrue(result["ok"], result.get("error"))
+            return next(item for item in result["elements"] if item["id"] == "tube")
+
+        nominal = solve()
+        self.assertEqual(nominal, solve(4.3))
+        self.assertGreater(solve(4.0)["dp_bar"], nominal["dp_bar"])
+        self.assertLess(solve(4.0)["q_lmin"], nominal["q_lmin"])
+
+    def test_closed_faucet_keeps_source_pressure_and_switch_pressure_unknown(self):
+        graph = {"nodes": [node("inlet", "inlet", p_in=2.7), node("outlet", "faucet", open_pct=0),
+                           node("switch", "high_switch")], "edges": [connect("inlet", "outlet")]}
+        result = solver.solve(graph, main.LIB)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["nodes"][0]["pressure_bar"], 2.7)
+        self.assertEqual(result["summary"]["faucet_flow_lmin"], 0)
+        self.assertEqual(result["checks"][0]["detail"], "压力未知")
+        json.dumps(result, allow_nan=False)
+
+    def test_pdf_builds_with_check_rows_and_literal_title(self):
+        graph = {"nodes": [node("inlet", "inlet", p_in=2.7), node("outlet", "faucet", open_pct=0),
+                           node("switch", "high_switch")], "edges": [connect("inlet", "outlet")]}
+        result = solver.solve(graph, main.LIB)
+        graph["nodes"][1]["position"] = {"x": 0, "y": 5000}
+        pdf = build_report({"title": "样机 <A&B>", "graph": graph, "result": result}, main.LIB)
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        self.assertNotIn("position", graph["nodes"][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,105 @@
+name: Windows x64 build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Test and build from source
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: x64
+          cache: pip
+      - name: Build and test the frontend
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci --prefix frontend
+          npm test --prefix frontend
+          npm run build --prefix frontend
+      - name: Install and test the Python app
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv .desktop-venv
+          $python = '.\.desktop-venv\Scripts\python.exe'
+          & $python -m pip install -r requirements.txt pyinstaller
+          Get-ChildItem -LiteralPath tests -File -Filter 'test_*.py' | Sort-Object Name | ForEach-Object {
+            & $python $_.FullName
+          }
+      - name: Package and smoke-test the Windows executable
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = '.\.desktop-venv\Scripts\python.exe'
+          .\build_desktop.ps1 -Python $python -Name RO-Designer
+          & $python tests/smoke_windows_exe.py dist/RO-Designer.exe
+          & $python collect_notices.py
+      - name: Archive the application and licenses
+        shell: pwsh
+        run: |
+          $name = 'RO-Designer-Windows-x64.zip'
+          $archive = Join-Path $env:GITHUB_WORKSPACE "dist/$name"
+          Compress-Archive -LiteralPath 'dist/RO-Designer.exe','dist/THIRD-PARTY-NOTICES.txt','LICENSE' -DestinationPath $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  $name" + [char]10, [Text.Encoding]::ASCII)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            dist/RO-Designer-Windows-x64.zip
+            dist/RO-Designer-Windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    name: Publish Windows release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: windows-x64
+          path: release-files
+      - name: Publish the verified ZIP and SHA-256
+        working-directory: release-files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c RO-Designer-Windows-x64.zip.sha256
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "RO Designer $GITHUB_REF_NAME" \
+            --notes "Windows x64 offline package built from the tagged source on GitHub Actions. Extract the ZIP and run RO-Designer.exe." \
+            RO-Designer-Windows-x64.zip RO-Designer-Windows-x64.zip.sha256

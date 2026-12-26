@@ -1,258 +1,646 @@
 # -*- coding: utf-8 -*-
-"""ReportLab PDF 报告：方案图 + 仿真结果 + 元件参数 + BOM 成本清单"""
+"""Generate a paginated design hand-off from the selected RO report sections."""
+
+import base64
+import binascii
 import io
 import json
+import math
+import os
+import re
 from datetime import datetime
+from pathlib import Path
+from xml.sax.saxutils import escape
 
-from reportlab.lib.pagesizes import A4
+from PIL import Image as PillowImage
 from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table,
-                                TableStyle, Flowable)
-from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase.ttfonts import TTFont, TTFError
+from reportlab.platypus import (CondPageBreak, Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,
+                                Spacer, Table, TableStyle)
 
-pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
-
-INK = colors.HexColor("#1e293b")
-MUTED = colors.HexColor("#64748b")
-ACCENT = colors.HexColor("#2563eb")
-LINE = colors.HexColor("#cbd5e1")
-
-S_TITLE = ParagraphStyle("t", fontName="STSong-Light", fontSize=18, leading=24, textColor=INK)
-S_SUB = ParagraphStyle("s", fontName="STSong-Light", fontSize=9, leading=13, textColor=MUTED)
-S_H2 = ParagraphStyle("h2", fontName="STSong-Light", fontSize=13, leading=18,
-                      textColor=ACCENT, spaceBefore=10, spaceAfter=4)
-S_BODY = ParagraphStyle("b", fontName="STSong-Light", fontSize=9.5, leading=14, textColor=INK)
-S_SMALL = ParagraphStyle("sm", fontName="STSong-Light", fontSize=8, leading=11, textColor=MUTED)
-
-CAT_COLORS = {}
+from report_diagrams import build_schematic
 
 
-def _tbl_style(header=True):
-    st = [
-        ("FONTNAME", (0, 0), (-1, -1), "STSong-Light"),
-        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-        ("TEXTCOLOR", (0, 0), (-1, -1), INK),
-        ("GRID", (0, 0), (-1, -1), 0.4, LINE),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+def _register_font(name, paths):
+    for font_path in paths:
+        if font_path.is_file():
+            try:
+                font = TTFont(name, str(font_path))
+                if all(ord(character) in font.face.charWidths for character in "净水器设计"):
+                    pdfmetrics.registerFont(font)
+                    return font.fontName
+            except (OSError, TTFError):
+                continue
+    return None
+
+
+WINDOWS_FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+FONT = _register_font("ROSansCN", (WINDOWS_FONTS / "msyh.ttc", Path("/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf")))
+if not FONT:
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    FONT = "STSong-Light"
+BOLD_FONT = _register_font("ROSansCNBold", (WINDOWS_FONTS / "msyhbd.ttc",
+                                           Path("/usr/share/fonts/truetype/noto/NotoSansSC-Bold.ttf"))) or FONT
+INK = colors.HexColor("#152C43")
+MUTED = colors.HexColor("#526679")
+ACCENT = colors.HexColor("#007D78")
+LINE = colors.HexColor("#DBE6EC")
+LIGHT = colors.HexColor("#F2F7F9")
+TEAL_WASH = colors.HexColor("#EDF7F5")
+CAUTION = colors.HexColor("#874820")
+
+BODY_WIDTH = 177 * mm
+CUT_SPEC = ("outerDiameter", "innerDiameter", "minBendRadius")
+REFERENCE_PIPE_PRICES = {(6.35, 4.318, 25.4): 1, (9.525, 6.35, 31.75): 2}
+SECTION_TITLES = {
+    "overview": "项目总览",
+    "assembly": "三维装配视图",
+    "hydraulic": "水路原理图",
+    "electrical": "电气接线图",
+    "components": "元件与安装数据",
+    "tubes": "裁管清单",
+    "checks": "装配与仿真检查",
+    "simulation": "稳态仿真结果",
+    "bom": "材料清单与估算",
+}
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _style(name, size, leading, color=INK, **kwargs):
+    return ParagraphStyle(name, fontName=kwargs.pop("fontName", FONT), fontSize=size, leading=leading,
+                          textColor=color, wordWrap="CJK", **kwargs)
+
+
+S_TITLE = _style("title", 29, 40, fontName=BOLD_FONT, spaceAfter=5, keepWithNext=True)
+S_HEADING = _style("heading", 21, 30, fontName=BOLD_FONT, spaceBefore=2, spaceAfter=6)
+S_SUBHEAD = _style("subhead", 12, 18, fontName=BOLD_FONT, spaceBefore=11, spaceAfter=5)
+S_EYEBROW = _style("eyebrow", 9, 13, ACCENT, spaceAfter=5, keepWithNext=True)
+S_BODY = _style("body", 10, 15, spaceAfter=7)
+S_SMALL = _style("small", 9, 13, MUTED, spaceAfter=5)
+S_WARNING = _style("warning", 10, 15, CAUTION, spaceAfter=7)
+S_CAPTION = _style("caption", 10, 15, ACCENT, fontName=BOLD_FONT, spaceAfter=5, keepWithNext=True)
+S_CELL = _style("cell", 9, 12.5)
+S_TABLE_HEAD = _style("table-head", 9, 13, colors.white, fontName=BOLD_FONT)
+S_METRIC_LABEL = _style("metric-label", 8.5, 13, ACCENT)
+S_METRIC_VALUE = _style("metric-value", 16, 23, fontName=BOLD_FONT)
+
+
+def _mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _records(value):
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _text(value):
+    return _CONTROL_CHARS.sub("", str(value)).replace("−", "-").replace("‑", "-")
+
+
+def _para(value, style=S_BODY):
+    return Paragraph(escape(_text(value)).replace("\n", "<br/>"), style)
+
+
+def _subheading(value):
+    return [CondPageBreak(66), _para(value, S_SUBHEAD)]
+
+
+def _table(rows, widths, *, header=True, total=False):
+    cells = [[_para(value, S_TABLE_HEAD if header and i == 0 else S_CELL) for value in row]
+             for i, row in enumerate(rows)]
+    table = Table(cells, colWidths=[width * mm for width in widths], repeatRows=int(header),
+                  splitByRow=1, splitInRow=1, hAlign="LEFT", spaceAfter=9)
+    style = [
+        ("ROWBACKGROUNDS", (0, 0), (-1, -1), (colors.white, LIGHT)),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.35, LINE),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), 4.8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.8),
     ]
     if header:
-        st += [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eff6ff")),
-               ("FONTNAME", (0, 0), (-1, 0), "STSong-Light")]
-    return TableStyle(st)
+        style.append(("BACKGROUND", (0, 0), (-1, 0), INK))
+    if total:
+        style.append(("BACKGROUND", (0, -1), (-1, -1), TEAL_WASH))
+    table.setStyle(TableStyle(style))
+    return table
 
 
-class Schematic(Flowable):
-    """方案示意图：按画布坐标绘制节点框与连线"""
+def _numbers(value, size=3):
+    return isinstance(value, (tuple, list)) and len(value) == size and all(_finite(number) for number in value)
 
-    def __init__(self, nodes, edges, defs, width=170 * mm):
-        super().__init__()
-        self.defs = defs
-        self.edges = edges
-        self.width = width
-        # 缺 position 的节点按网格补齐（如 API 测试直接传入的图）
-        for i, n in enumerate(nodes):
-            if "position" not in n:
-                n["position"] = {"x": 170 * (i % 6), "y": 110 * (i // 6)}
-        xs = [n["position"]["x"] for n in nodes] or [0]
-        ys = [n["position"]["y"] for n in nodes] or [0]
-        self.minx, self.maxx = min(xs), max(xs) + 170
-        self.miny, self.maxy = min(ys), max(ys) + 90
-        scale = width / max(self.maxx - self.minx, 1)
-        self.scale = min(scale, 0.42)
-        self.height = (self.maxy - self.miny) * self.scale + 20
-        self.nodes = nodes
-        self.nw = 150 * self.scale
-        self.nh = 58 * self.scale
 
-    def wrap(self, availWidth, availHeight):
-        return (self.width, self.height)
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
 
-    def _node_rect(self, n):
-        x = (n["position"]["x"] - self.minx) * self.scale
-        y = self.height - (n["position"]["y"] - self.miny) * self.scale - self.nh
-        return x, y
 
-    def draw(self):
-        c = self.canv
-        pos = {n["id"]: self._node_rect(n) for n in self.nodes}
-        # 连线
-        c.setStrokeColor(colors.HexColor("#94a3b8"))
-        c.setLineWidth(0.8)
-        for e in self.edges:
-            a, b = pos.get(e["from_node"]), pos.get(e["to_node"])
-            if not a or not b:
-                continue
-            x1, y1 = a[0] + self.nw, a[1] + self.nh / 2
-            x2, y2 = b[0], b[1] + self.nh / 2
-            mid = (x1 + x2) / 2
-            c.bezier(x1, y1, mid, y1, mid, y2, x2, y2)
-        # 节点
-        for n in self.nodes:
-            x, y = pos[n["id"]]
-            d = self.defs.get(n.get("component_id"), {})
-            cat = d.get("category", "")
-            color = colors.HexColor(CAT_COLORS.get(cat, "#334155"))
-            c.setFillColor(colors.white)
-            c.setStrokeColor(color)
-            c.setLineWidth(1.1)
-            c.roundRect(x, y, self.nw, self.nh, 4, stroke=1, fill=1)
-            c.setFillColor(color)
-            c.setFont("STSong-Light", 6.8)
-            name = d.get("name", n.get("component_id"))
-            c.drawString(x + 3, y + self.nh - 9, name[:14])
-            # 关键参数一行
-            p = n.get("params") or {}
-            kvs = []
-            for k, v in list(p.items())[:2]:
-                if v in (None, "", False):
+def _number(value, unit=""):
+    if not _finite(value):
+        return "-"
+    return f"{value:.6g}{(' ' + unit) if unit else ''}"
+
+
+def _coordinates(value, symbol=" / "):
+    return symbol.join(_number(number if abs(number) > 1e-7 else 0) for number in value) if _numbers(value) else "-"
+
+
+def _assembly_cut(data):
+    if not isinstance(data, dict):
+        return None
+    draft = data.get("draftCount")
+    draft_count = draft if type(draft) is int and draft >= 0 else 0
+    locked = data.get("lockedConflictCount")
+    locked_count = min(locked, draft_count) if type(locked) is int and locked >= 0 else 0
+    rows = []
+    for route in _records(data.get("routes")):
+        fields = (*CUT_SPEC, "cutLength")
+        if (route.get("valid") is False or not all(_finite(route.get(field)) and route[field] > 0 for field in fields)
+                or route["innerDiameter"] >= route["outerDiameter"]
+                or route["minBendRadius"] <= route["outerDiameter"] / 2):
+            draft_count += 1
+            locked_count += int(route.get("locked") is True)
+            continue
+        rows.append({**{field: route[field] for field in fields}, "id": route.get("id"),
+                     "tag": route.get("tag") or "-", "from": route.get("from") or "-",
+                     "to": route.get("to") or "-", "locked": route.get("locked") is True})
+    return rows, draft_count, locked_count
+
+
+def _logical_graph(payload, definitions):
+    saved = payload.get("logical_graph")
+    graph = saved if isinstance(saved, dict) else _mapping(payload.get("graph"))
+    nodes = [node for node in _records(graph.get("nodes")) if node.get("component_id") in definitions and node.get("id")]
+    edges = _records(graph.get("edges"))
+    if isinstance(saved, dict):
+        return {"nodes": nodes, "edges": edges}
+    virtual = {node["id"] for node in nodes
+               if node["component_id"] == "pipe" and _mapping(node.get("params")).get("assembly_route") is True}
+    if not virtual:
+        return {"nodes": nodes, "edges": edges}
+    incoming = {edge["to_node"]: edge for edge in edges if edge.get("to_node") in virtual}
+    outgoing = {edge["from_node"]: edge for edge in edges if edge.get("from_node") in virtual}
+    visible = [edge for edge in edges if edge.get("to_node") not in virtual and edge.get("from_node") not in virtual]
+    for pipe_id, source in incoming.items():
+        target = outgoing.get(pipe_id)
+        if target:
+            visible.append({**source, "to_node": target.get("to_node"), "to_port": target.get("to_port")})
+    return {"nodes": [node for node in nodes if node["id"] not in virtual], "edges": visible}
+
+
+def _pipe_labels(graph, rows):
+    tags = {row["id"]: row["tag"] for row in rows if isinstance(row.get("id"), str)}
+    nodes = _records(graph.get("nodes"))
+    edges = _records(graph.get("edges"))
+    virtual = {node.get("id") for node in nodes if _mapping(node.get("params")).get("assembly_route") is True}
+    incoming = {edge["to_node"]: edge for edge in edges if edge.get("to_node") in virtual}
+    outgoing = {edge["from_node"]: edge for edge in edges if edge.get("from_node") in virtual}
+    labels = {}
+    for pipe_id in incoming.keys() & outgoing.keys():
+        start, end = incoming[pipe_id], outgoing[pipe_id]
+        edge_id = json.dumps([start.get("from_node"), start.get("from_port"), end.get("to_node"), end.get("to_port")],
+                             ensure_ascii=False, separators=(",", ":"))
+        if edge_id in tags:
+            labels[pipe_id] = tags[edge_id]
+    return labels
+
+
+def _assembly_images(value):
+    images = []
+    ids = set()
+    for view in _records(value)[:5]:
+        image_id = view.get("id")
+        data_url = view.get("data_url")
+        if (image_id not in ("iso", "front", "top", "right", "current") or image_id in ids
+                or not isinstance(data_url, str) or not data_url.startswith("data:image/png;base64,")
+                or len(data_url) > 10_000_000):
+            continue
+        try:
+            raw = base64.b64decode(data_url.split(",", 1)[1], validate=True)
+            with PillowImage.open(io.BytesIO(raw)) as image:
+                width, height = image.size
+                if image.format != "PNG" or not (1 <= width <= 4096 and 1 <= height <= 4096):
                     continue
-                kvs.append(f"{k}={v}")
-            c.setFillColor(MUTED)
-            c.setFont("STSong-Light", 6)
-            c.drawString(x + 3, y + self.nh - 17, " ".join(kvs)[:26] or "（默认参数）")
-            # 结果徽标
-            if self.result_map:
-                q, pb = self.result_map.get(n["id"], (None, None))
-                if q is not None:
-                    c.setFillColor(colors.HexColor("#2563eb"))
-                    c.drawString(x + 3, y + 4, f"{q:.2f} L/min")
-                if pb is not None:
-                    c.setFillColor(colors.HexColor("#7c3abd"))
-                    c.drawString(x + 3, y + 11, f"{pb:.2f} bar")
+                image.verify()
+        except (OSError, ValueError, binascii.Error, PillowImage.DecompressionBombError):
+            continue
+        ids.add(image_id)
+        images.append((view.get("label") or image_id, raw, width, height))
+    return images
 
-    result_map = {}
+
+def _image_flowable(asset, max_width, max_height):
+    _, raw, width, height = asset
+    ratio = min(max_width / width, max_height / height)
+    view = Image(io.BytesIO(raw), width=width * ratio, height=height * ratio)
+    view.hAlign = "CENTER"
+    return view
+
+
+def _param_text(value):
+    if type(value) is bool:
+        return "是" if value else "否"
+    if isinstance(value, (list, tuple)):
+        return " / ".join(_param_text(part) for part in value)
+    return "-" if value is None or value == "" else str(value)
+
+
+def _parameter_rows(definition, values):
+    values = _mapping(values)
+    rows = []
+    for field in _records(definition.get("params")):
+        key = field.get("key")
+        if key:
+            value = _param_text(values.get(key, field.get("default")))
+            rows.append(f"{field.get('label') or key}　{value} {field.get('unit') or ''}".rstrip())
+    fields = {field.get("key") for field in _records(definition.get("params"))}
+    rows.extend(f"{key}　{_param_text(value)}" for key, value in values.items() if key not in fields)
+    return rows
+
+
+class DesignReport:
+    def __init__(self, payload, library):
+        self.payload = payload
+        self.definitions = {entry["id"]: entry for entry in library.get("components", [])}
+        self.graph = _logical_graph(payload, self.definitions)
+        self.nodes = self.graph["nodes"]
+        self.node_codes = {node["id"]: f"C{index:02d}" for index, node in enumerate(self.nodes, 1)}
+        self.assembly_details = _mapping(payload.get("assembly_details"))
+        self.details = {item["id"]: item for item in _records(self.assembly_details.get("components")) if item.get("id")}
+        self.names = {node["id"]: self.details.get(node["id"], {}).get("label")
+                      or self.definitions[node["component_id"]].get("name") or node["component_id"]
+                      for node in self.nodes}
+        cut = _assembly_cut(payload.get("assembly_cut"))
+        self.has_cuts = cut is not None
+        self.cuts, self.draft_count, self.locked_conflict_count = cut or ([], 0, 0)
+        self.pipe_labels = _pipe_labels(_mapping(payload.get("graph")), self.cuts)
+        self.images = _assembly_images(payload.get("assembly_views"))
+        self.result = {} if self.draft_count else _mapping(payload.get("result"))
+        self.meta = _mapping(payload.get("report_meta"))
+        self.title = _text(payload.get("title") or "净水器设计方案")
+        self.generated_at = datetime.now()
+        self.sections = self._sections(payload.get("sections"))
+        self.cover_hero = (bool(self.images) and "overview" in self.sections and "assembly" in self.sections
+                           and self.sections.index("overview") < self.sections.index("assembly"))
+
+    def _sections(self, selected):
+        if selected is not None:
+            if not isinstance(selected, list):
+                raise ValueError("报告章节应为列表")
+            keys = list(dict.fromkeys(key for key in selected if isinstance(key, str) and key in SECTION_TITLES))
+            if not keys:
+                raise ValueError("请至少选择一个报告章节")
+            return keys
+        keys = ["overview"]
+        if self.images:
+            keys.append("assembly")
+        if self.nodes:
+            keys.append("hydraulic")
+        if self._has_circuit():
+            keys.append("electrical")
+        if self.nodes:
+            keys.append("components")
+        keys.append("bom")
+        if self.has_cuts:
+            keys.append("tubes")
+        if self.draft_count or self.assembly_details.get("diagnostics") or self.result.get("checks"):
+            keys.append("checks")
+        if self.result.get("ok"):
+            keys.append("simulation")
+        return keys
+
+    def _has_circuit(self):
+        types = {node["id"]: self.definitions[node["component_id"]] for node in self.nodes}
+        electrical = {(node_id, port["id"]) for node_id, definition in types.items()
+                      for port in _records(definition.get("ports")) if port.get("id") and port.get("elec")}
+        return any((edge.get("from_node"), edge.get("from_port")) in electrical for edge in self.graph["edges"])
+
+    def _page(self, canvas, doc):
+        x = doc.leftMargin + 6
+        end_x = x + BODY_WIDTH
+        _, height = A4
+        page = doc.page
+        canvas.saveState()
+        canvas.setFillColor(ACCENT)
+        canvas.rect(x, height - 13 * mm, 7 * mm, 1.1 * mm, stroke=0, fill=1)
+        canvas.setFillColor(INK)
+        canvas.setFont("Helvetica-Bold", 9)
+        canvas.drawString(x + 9 * mm, height - 13 * mm, "RO DESIGNER")
+        canvas.setFont(FONT, 9)
+        canvas.setFillColor(MUTED)
+        canvas.drawRightString(end_x, height - 13 * mm, "净水器设计交付")
+        canvas.setStrokeColor(LINE)
+        canvas.setLineWidth(0.6)
+        canvas.line(x, height - 17 * mm, end_x, height - 17 * mm)
+        canvas.line(x, 14.5 * mm, end_x, 14.5 * mm)
+        canvas.drawString(x, 9.5 * mm, f"导出日期　{self.generated_at:%Y-%m-%d}")
+        canvas.setFillColor(INK)
+        canvas.drawRightString(end_x, 9.5 * mm, f"第 {page:02d} 页")
+        canvas.restoreState()
+
+    def build(self):
+        buf = io.BytesIO()
+        doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
+                                topMargin=23 * mm, bottomMargin=20 * mm,
+                                title=self.title, author=_text(self.meta.get("author") or "RO Designer"),
+                                subject="净水器设计交付", allowSplitting=1)
+        story = []
+        previous = None
+        for index, key in enumerate(self.sections, 1):
+            if key == "assembly" and self.cover_hero and len(self.images) == 1:
+                continue
+            if index == 1 and "overview" not in self.sections:
+                story.append(_para(self.title, S_SMALL))
+            if previous and (previous == "overview" or key in {"assembly", "hydraulic", "electrical", "components"}):
+                story.append(PageBreak())
+            if key != "overview":
+                story.extend([CondPageBreak(86), _para(f"{index:02d}　设计资料", S_EYEBROW),
+                              _para(SECTION_TITLES[key], S_HEADING)])
+            story.extend(getattr(self, key)())
+            previous = key
+        doc.build(story, onFirstPage=self._page, onLaterPages=self._page)
+        return buf.getvalue()
+
+    def overview(self):
+        story = [_para("项目总览", S_EYEBROW), _para(self.title, S_TITLE)]
+        data = [f"导出时间　{self.generated_at:%Y-%m-%d %H:%M}"]
+        for key, label in (("project", "项目"), ("author", "编制"), ("revision", "版本")):
+            if self.meta.get(key):
+                data.append(f"{label}　{self.meta[key]}")
+        story.append(_para("\n".join(data), S_SMALL))
+        if self.cover_hero:
+            ordinal = self.sections.index("assembly") + 1
+            main = self.images[0]
+            story.extend([_para(f"{ordinal:02d}　三维装配视图", S_SUBHEAD), *self.assembly_view_intro(),
+                          KeepTogether([_para(f"图 01　{main[0]}", S_CAPTION),
+                                        _image_flowable(main, BODY_WIDTH, 91 * mm), Spacer(1, 6)])])
+        metrics = [("元件", f"{len(self.nodes)} 件"),
+                   ("已校验管段", f"{len(self.cuts)} 段" if self.has_cuts else "-"),
+                   ("待复核或待校验", f"{self.draft_count} 段" if self.has_cuts else "-")]
+        cards = Table([[_para(label, S_METRIC_LABEL) for label, _ in metrics],
+                       [_para(value, S_METRIC_VALUE) for _, value in metrics]],
+                      colWidths=[59 * mm] * 3, hAlign="LEFT", spaceBefore=7, spaceAfter=9)
+        cards.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), TEAL_WASH),
+                                   ("LEFTPADDING", (0, 0), (-1, -1), 9),
+                                   ("TOPPADDING", (0, 0), (-1, 0), 8),
+                                   ("BOTTOMPADDING", (0, 1), (-1, 1), 8)]))
+        story.append(cards)
+        if self.meta.get("notes"):
+            story.extend([_para("交付说明", S_SUBHEAD), _para(self.meta["notes"])])
+        labels = [f"{index:02d}  {SECTION_TITLES[key]}" +
+                  ("（总览页）" if key == "assembly" and self.cover_hero and len(self.images) == 1 else "")
+                  for index, key in enumerate(self.sections, 1) if key != "overview"]
+        if labels:
+            story.extend([_para("本报告包含", S_SUBHEAD), _para("　".join(labels), S_SMALL)])
+        return story
+
+    def assembly_view_intro(self):
+        cabinet = _mapping(self.assembly_details.get("cabinet"))
+        dims = [cabinet.get(key) for key in ("width", "height", "depth")]
+        summary = "柜内净空  宽 × 高 × 深"
+        if _numbers(dims):
+            summary += f"　{_coordinates(dims, ' × ')} mm"
+        else:
+            summary = "当前方案的三维装配视图。"
+        return [_para(summary, S_BODY)]
+
+    def assembly(self):
+        story = self.assembly_view_intro()
+        selected_views = self.images[1:] if self.cover_hero else self.images
+        if not selected_views:
+            return story + [_para("当前导出没有可用的三维视图。", S_SMALL)]
+        first_figure = 2 if self.cover_hero else 1
+        main, *other = selected_views
+        hero_height = 78 if len(other) >= 3 else 103 if other else 122
+        hero = _image_flowable(main, BODY_WIDTH, hero_height * mm)
+        story.append(KeepTogether([_para(f"图 {first_figure:02d}　{main[0]}", S_CAPTION), hero, Spacer(1, 12)]))
+        for offset in range(0, len(other), 2):
+            cards = [[_para(f"图 {index:02d}　{asset[0]}", S_CAPTION),
+                      _image_flowable(asset, 84 * mm, (44 if len(other) >= 3 else 50) * mm)]
+                     for index, asset in enumerate(other[offset:offset + 2], offset + first_figure + 1)]
+            cards.extend([[]] * (2 - len(cards)))
+            pair = Table([cards], colWidths=[BODY_WIDTH / 2] * 2, hAlign="LEFT", spaceAfter=9)
+            pair.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                       ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                                       ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
+            story.append(pair)
+        return story
+
+    def hydraulic(self):
+        return build_schematic(self.graph, self.definitions, "water", self.names, FONT, BODY_WIDTH)
+
+    def electrical(self):
+        return build_schematic(self.graph, self.definitions, "electric", self.names, FONT, BODY_WIDTH)
+
+    def components(self):
+        if not self.nodes:
+            return [_para("方案中尚无元件。", S_SMALL)]
+        rows = [["元件", "参考外形与安装位置", "规格和工况参数"]]
+        for node in self.nodes:
+            node_id = node["id"]
+            definition = self.definitions[node["component_id"]]
+            detail = self.details.get(node_id, {})
+            label = self.names[node_id]
+            original = detail.get("catalog_name") or definition.get("name")
+            identifier = f"{self.node_codes[node_id]}　{label}"
+            if original and original != label:
+                identifier += f"\n{original}"
+            if detail.get("model"):
+                identifier += f"\n{detail['model']}"
+            pose = []
+            for value, note in (("size", "外形"), ("position", "位置"), ("rotation", "旋转")):
+                if _numbers(detail.get(value)):
+                    unit = "°" if value == "rotation" else "mm"
+                    pose.append(f"{note}　{_coordinates(detail[value])} {unit}")
+            params = _parameter_rows(definition, detail.get("params") or node.get("params"))
+            rows.append([identifier, "\n".join(pose) or "-", "\n".join(params) or "-"])
+        story = [_para("外形按宽 / 高 / 深记录。位置与旋转使用装配坐标系的 X / Y / Z。", S_SMALL),
+                 _table(rows, [49, 52, 76])]
+        port_rows = [["元件和接口", "介质或接头", "外径 / 插入 / 直线段 (mm)", "位置与朝向"]]
+        for node in self.nodes:
+            node_id = node["id"]
+            for port in _records(self.details.get(node_id, {}).get("ports")):
+                kind = "电气" if port.get("medium") == "electric" else "水路"
+                fitting = {"push_fit": "快接", "thread": "螺纹", "pushfit": "快接",
+                           "quick": "快接", "push-fit": "快接"}.get(port.get("fitting"), port.get("fitting"))
+                if fitting:
+                    kind = f"{kind}　{fitting}"
+                sizes = " / ".join(_number(port.get(key)) for key in ("outerDiameter", "insertionDepth", "straightLength"))
+                location = f"位置　{_coordinates(port.get('position'))} mm\n朝向　{_coordinates(port.get('normal'))}"
+                port_name = port.get("label") or port.get("id") or "-"
+                port_rows.append([f"{self.node_codes[node_id]}　{self.names[node_id]}\n{port_name}", kind, sizes, location])
+        if len(port_rows) > 1:
+            story.extend([*_subheading("接口数据"), _table(port_rows, [55, 24, 44, 54])])
+        obstructions = _records(self.assembly_details.get("obstructions"))
+        if obstructions:
+            obstruction_rows = [["柜内障碍物", "外形 (mm)", "位置 (mm)"]]
+            for item in obstructions:
+                obstruction_rows.append([item.get("name") or "障碍物", _coordinates(item.get("size")),
+                                         _coordinates(item.get("position"))])
+            story.extend([*_subheading("柜内障碍物"), _table(obstruction_rows, [63, 57, 57])])
+        return story
+
+    def _cut_notices(self):
+        notes = []
+        if self.draft_count:
+            notes.append(_para(f"{self.draft_count} 段水管待调整。裁管和材料统计取已校验的管段。", S_WARNING))
+        if self.locked_conflict_count:
+            notes.append(_para(f"其中 {self.locked_conflict_count} 段已锁定水管待复核。原裁切尺寸可在三维工作台查看。", S_WARNING))
+        return notes
+
+    def tubes(self):
+        story = self._cut_notices()
+        if not self.cuts:
+            return story + [_para("当前方案暂无通过校验的裁管数据。", S_SMALL)]
+        story.append(_para("长度包含两端插入量。尺寸单位为 mm。", S_SMALL))
+        rows = [["管段编号", "起点", "终点", "外径", "内径", "最小弯曲半径", "裁管长度"]]
+        for row in self.cuts:
+            tag = f"{row['tag']} · 已锁定" if row["locked"] else row["tag"]
+            rows.append([tag, row["from"], row["to"], *(_number(row[field]) for field in CUT_SPEC), f"{row['cutLength']:.1f}"])
+        story.append(_table(rows, [36, 36, 36, 14, 14, 21, 20]))
+        return story
+
+    def checks(self):
+        diagnostics = [item.get("message") for item in _records(self.assembly_details.get("diagnostics")) if item.get("message")]
+        fallback = _mapping(self.payload.get("assembly_cut")).get("diagnosticCount")
+        rows = [["类别", "检查与结论"]]
+        rows += [["装配检查", message] for message in diagnostics]
+        if not diagnostics and _finite(fallback) and fallback > 0:
+            rows.append(["装配检查", f"{fallback} 项待处理，可在工作台检查面板定位。"])
+        for record in _records(self.result.get("checks")):
+            rows.append([record.get("name") or "仿真检查",
+                         "\n".join(str(record[key]) for key in ("state", "detail") if record.get(key))])
+        rows += [["仿真提示", message] for message in self.result.get("warnings", []) if message]
+        notes = self._cut_notices() if "tubes" not in self.sections else []
+        if len(rows) > 1:
+            return notes + [_table(rows, [39, 138])]
+        return notes + [_para("当前导出暂无需要列出的检查项。", S_SMALL)]
+
+    def simulation(self):
+        if not self.result.get("ok"):
+            message = "完成管路复核后可生成匹配当前装配的稳态仿真。" if self.draft_count else (
+                self.result.get("error") or "当前方案尚未保存可用的仿真结果。")
+            return [_para(message, S_SMALL)]
+        s = _mapping(self.result.get("summary"))
+        rows = [["指标", "稳态结果"]]
+        for label, key, unit in (
+            ("产水流量", "perm_flow_lmin", "L/min"), ("废水流量", "conc_flow_lmin", "L/min"),
+            ("产水 TDS", "perm_tds_ppm", "ppm"), ("浓水 TDS", "conc_tds_ppm", "ppm"),
+            ("废水比（废 / 纯）", "waste_ratio", ""), ("回收率", "recovery_pct", "%"),
+            ("膜进水压力", "mem_in_p_bar", "bar"), ("龙头流量", "faucet_flow_lmin", "L/min"),
+            ("泵流量", "pump_q_lmin", "L/min"), ("泵压差", "pump_dp_bar", "bar"),
+        ):
+            rows.append([label, _number(s.get(key), unit)])
+        story = []
+        if self.payload.get("simulation_mode"):
+            story.append(_para(self.payload["simulation_mode"], S_SMALL))
+        story.append(_table(rows, [59, 118]))
+        story.append(_para("结果基于输入参数和稳态工况，可用于设计比较和同工况实测对照。", S_SMALL))
+        elements = [["元件 / 路径", "流量 (L/min)", "压差 (bar)"]]
+        for entry in _records(self.result.get("elements")):
+            element_id = entry.get("id")
+            name = self.pipe_labels.get(element_id) or self.names.get(element_id) or entry.get("name") or element_id or "-"
+            if element_id in self.node_codes:
+                name = f"{self.node_codes[element_id]}　{name}"
+            label = f"{name} · {entry['role']}" if entry.get("role") else name
+            elements.append([label, _number(entry.get("q_lmin")), _number(entry.get("dp_bar"))])
+        if len(elements) > 1:
+            story.extend([*_subheading("元件流量与压差"), _table(elements, [117, 30, 30])])
+        nodes = [["水路节点", "压力 (bar)", "TDS (ppm)"]]
+        for entry in _records(self.result.get("nodes")):
+            names = []
+            for member in entry.get("members") or []:
+                element_id, _, port_id = str(member).rpartition(":")
+                code = self.pipe_labels.get(element_id) or self.node_codes.get(element_id)
+                if code:
+                    names.append(f"{code} · {port_id}")
+            label = " / ".join(names) or entry.get("label")
+            nodes.append([label or "-", _number(entry.get("pressure_bar")), _number(entry.get("tds_ppm"))])
+        if len(nodes) > 1:
+            story.extend([*_subheading("节点压力与 TDS"), _table(nodes, [117, 30, 30])])
+        control = _mapping(self.result.get("control"))
+        actions = control.get("actions") or []
+        if actions:
+            story.extend([_para("控制响应", S_SUBHEAD), *(_para(action, S_SMALL) for action in actions)])
+        return story
+
+    def bom(self):
+        if isinstance(self.payload.get("material_rows"), list):
+            rows = [["配件", "数量", "单价 (元)", "小计 (元)", "参考来源"]]
+            total = 0
+            for item in _records(self.payload["material_rows"]):
+                price, subtotal = item.get("price"), item.get("total")
+                if _finite(subtotal):
+                    total += subtotal
+                name = str(item.get("item") or "-")
+                if item.get("note"):
+                    name = f"{name}\n{item['note']}"
+                rows.append([name, f"{_param_text(item.get('quantity'))} {item.get('unit') or ''}".strip(),
+                             _number(price), _number(subtotal), item.get("source") or "-"])
+            return self._bom_table(rows, total)
+        pipe_lengths = {}
+        counts = {}
+        for node in self.nodes:
+            kind = node["component_id"]
+            if kind == "pipe":
+                params = _mapping(node.get("params"))
+                try:
+                    length = float(params.get("length_m", 0.5))
+                except (ValueError, TypeError):
+                    continue
+                size = str(params.get("size", "2分"))
+                if 0 < length < math.inf:
+                    pipe_lengths[size] = pipe_lengths.get(size, 0) + length
+            else:
+                counts[kind] = counts.get(kind, 0) + 1
+        rows = [["配件", "数量", "单价 (元)", "小计 (元)", "参考来源"]]
+        total = 0.0
+        for kind, quantity in counts.items():
+            material = _mapping(self.definitions[kind].get("bom"))
+            if not material:
+                continue
+            price = material.get("unit_price")
+            subtotal = price * quantity if _finite(price) else "-"
+            if _finite(subtotal):
+                total += subtotal
+            material_name = material.get("item") or self.definitions[kind].get("name") or kind
+            if material.get("note"):
+                material_name = f"{material_name}\n{material['note']}"
+            rows.append([material_name, f"{quantity} 个", price if _finite(price) else "-", subtotal,
+                         material.get("source") or "-"])
+        for size, length in pipe_lengths.items():
+            price = 2 if size == "3分" else 1
+            subtotal = math.ceil(length) * price
+            total += subtotal
+            name = f"PE直管 {size}" if self.has_cuts else f"PE管 {size}"
+            rows.append([name, f"{length:.3f} m", price, subtotal, "smzdm 250元DIY 行情"])
+        cut_lengths = {}
+        for route in self.cuts:
+            spec = tuple(route[key] for key in CUT_SPEC)
+            cut_lengths[spec] = cut_lengths.get(spec, 0) + route["cutLength"]
+        for (outer, inner, radius), length_mm in sorted(cut_lengths.items()):
+            price = REFERENCE_PIPE_PRICES.get((outer, inner, radius))
+            length = length_mm / 1000
+            subtotal = math.ceil(length) * price if price is not None else "-"
+            if _finite(subtotal):
+                total += subtotal
+            rows.append([f"PE管 Ø{outer:g} mm", f"{length:.3f} m", price if price is not None else "-", subtotal,
+                         f"外径 {outer:g} / 内径 {inner:g} / 最小弯曲半径 {radius:g} mm"])
+        return self._bom_table(rows, total)
+
+    def _bom_table(self, rows, total):
+        notes = self._cut_notices() if "tubes" not in self.sections and "checks" not in self.sections else []
+        if len(rows) == 1:
+            return notes + [_para("当前方案暂无材料数量。", S_SMALL)]
+        rows.append(["已定价材料小计", "", "", f"{total:.2f}", ""])
+        return notes + [_table(rows, [57, 22, 20, 23, 55], total=True),
+                        _para("价格为方案估算，采购数量和价格以确认后的采购清单为准。", S_SMALL)]
 
 
 def build_report(payload: dict, lib: dict) -> bytes:
-    global CAT_COLORS
-    CAT_COLORS = {c["id"]: c["color"] for c in lib.get("categories", [])}
-    defs = {c["id"]: c for c in lib["components"]}
-    graph = payload.get("graph") or {}
-    nodes = [n for n in graph.get("nodes", []) if n.get("component_id") in defs]
-    edges = graph.get("edges", [])
-    result = payload.get("result") or {}
-    title = payload.get("title") or "净水器设计方案"
-
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
-                            leftMargin=14 * mm, rightMargin=14 * mm,
-                            topMargin=14 * mm, bottomMargin=14 * mm,
-                            title=title)
-    story = []
-
-    story.append(Paragraph(title, S_TITLE))
-    story.append(Paragraph(
-        f"生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')} · "
-        f"家用 RO 净水器稳态水力仿真（Python 内核）· 参数为通用配件典型值，来源见备注", S_SUB))
-    story.append(Spacer(1, 6))
-
-    # ---- 方案图 ----
-    if nodes:
-        story.append(Paragraph("一、水路方案图", S_H2))
-        sch = Schematic(nodes, edges, defs)
-        if result.get("ok"):
-            qmap = {}
-            for e in result.get("elements", []):
-                qmap.setdefault(e["id"], [None, None])
-                qmap[e["id"]][0] = (qmap[e["id"]][0] or 0) + abs(e["q_lmin"])
-            # 节点压力：按元件第一个端口找 junction
-            jmap = {}
-            for jn in result.get("nodes", []):
-                for m in jn.get("members", []):
-                    nid = m.split(":")[0]
-                    jmap.setdefault(nid, jn.get("pressure_bar"))
-            sch.result_map = {nid: (qmap.get(nid, [None])[0], jmap.get(nid))
-                              for nid in qmap}
-        story.append(sch)
-
-    # ---- 仿真结果 ----
-    if result.get("ok"):
-        s = result["summary"]
-        story.append(Paragraph("二、仿真结果（稳态）", S_H2))
-        gpd = s["perm_flow_lmin"] / 0.002628 if s["perm_flow_lmin"] else 0
-        rows = [
-            ["产水流量", f"{s['perm_flow_lmin']} L/min（≈{gpd:.0f} GPD 等效）"],
-            ["产水 TDS", f"{s['perm_tds_ppm']} ppm"],
-            ["废水流量", f"{s['conc_flow_lmin']} L/min（浓水 TDS {s['conc_tds_ppm']} ppm）"],
-            ["废水比（废:纯）", f"{s['waste_ratio']}（回收率 {s['recovery_pct']}%）"],
-            ["膜进水压力", f"{s['mem_in_p_bar']} bar"],
-            ["龙头流量", f"{s['faucet_flow_lmin']} L/min"],
-            ["泵工况", f"{s['pump_q_lmin']} L/min，升压 {abs(s['pump_dp_bar'] or 0)} bar"],
-        ]
-        t = Table(rows, colWidths=[38 * mm, 132 * mm])
-        t.setStyle(_tbl_style(header=False))
-        t.setStyle(TableStyle([("FONTNAME", (0, 0), (0, -1), "STSong-Light"),
-                               ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f8fafc"))]))
-        story.append(t)
-
-        if result.get("checks"):
-            story.append(Paragraph("检查项", S_H2))
-            rows = [["检查项", "状态", "数据"]]
-            for c in result["checks"]:
-                rows.append([c["name"], c["state"], c["detail"]])
-            story.append(Table(rows, colWidths=[30 * mm, 80 * mm, 60 * mm]).setStyle(
-                _tbl_style(header=False)))
-
-    # ---- 元件参数 ----
-    story.append(Paragraph("三、元件清单与关键参数", S_H2))
-    rows = [["元件", "关键参数"]]
-    for n in nodes:
-        d = defs[n["component_id"]]
-        p = n.get("params") or {}
-        kv = "；".join(
-            f"{pp['label']}={p.get(pp['key'], pp.get('default'))}{pp.get('unit', '')}"
-            for pp in d.get("params", [])
-            if p.get(pp["key"], pp.get("default")) not in (None, "", False)
-        ) or "（默认参数）"
-        rows.append([d["name"], kv])
-    story.append(Table(rows, colWidths=[52 * mm, 118 * mm]).setStyle(_tbl_style()))
-
-    # ---- BOM ----
-    story.append(Paragraph("四、BOM 成本清单", S_H2))
-    pipe_len = {"2分": 0.0, "3分": 0.0}
-    count = {}
-    for n in nodes:
-        cid = n["component_id"]
-        if cid == "pipe":
-            pipe_len[(n.get("params") or {}).get("size", "2分")] += float(
-                (n.get("params") or {}).get("length_m", 0))
-        else:
-            count[cid] = count.get(cid, 0) + 1
-    rows = [["配件", "数量", "单价(¥)", "小计(¥)", "来源（2026-12 查询）"]]
-    total = 0.0
-    for cid, qty in count.items():
-        bom = defs[cid].get("bom")
-        if not bom:
-            continue
-        total += bom["unit_price"] * qty
-        rows.append([bom["item"] + (f"（{bom['note']}）" if bom.get("note") else ""),
-                     f"{qty} 个", bom["unit_price"], bom["unit_price"] * qty, bom["source"]])
-    for size, ln in pipe_len.items():
-        if ln <= 0:
-            continue
-        up = 1 if size == "2分" else 2
-        cost = int(ln + 0.999) * up
-        total += cost
-        rows.append([f"PE管 {size}", f"{ln:.1f} m", up, cost,
-                     "smzdm 250元DIY 行情"])
-    if rows:
-        rows.append(["合计（不含运费/工具）", "", "", total, ""])
-        t = Table(rows, colWidths=[56 * mm, 16 * mm, 16 * mm, 18 * mm, 64 * mm])
-        t.setStyle(_tbl_style())
-        t.setStyle(TableStyle([("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f8fafc"))]))
-        story.append(t)
-
-    story.append(Spacer(1, 10))
-    story.append(Paragraph(
-        "说明与限制：①元件参数为网上通用配件典型值，脱盐率/泵曲线等厂家标称值为实验室工况，"
-        "实际随温度、压力、回收率变化；②泵为理想扬程曲线（ΔP=H0−kQ²），只能判断方向与量级；"
-        "③稳态仿真不含压力桶充放等动态过程；④本工具为辅助设计，最终以 TDS 笔和量杯实测为准。",
-        S_SMALL))
-
-    doc.build(story)
-    return buf.getvalue()
+    return DesignReport(payload, lib).build()
