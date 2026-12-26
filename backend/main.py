@@ -5,9 +5,9 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -17,12 +17,15 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
 import solver  # noqa: E402
+import dynamics  # noqa: E402
 
 DATA_DIR = BASE / "data"
 SCHEMES_DIR = Path(os.environ.get("RO_DESIGNER_SCHEMES_DIR") or DATA_DIR / "schemes")
 SCHEMES_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR = BASE / "static"
 SCHEMES_LOCK = Lock()
+DYNAMIC_RUNS_LOCK = Lock()
+DYNAMIC_RUNS: dict[UUID, Event] = {}
 UNSAFE_FILENAME_CHARS = '\\/:*?"<>|'
 WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
@@ -52,6 +55,39 @@ def simulate(graph: GraphModel):
             "ok": False, "error": f"求解器异常：{type(e).__name__}: {e}",
             "warnings": [], "checks": [], "nodes": [], "elements": [], "summary": {}})
     return result
+
+
+@app.post("/api/simulate/dynamic")
+def simulate_dynamic(payload: dict):
+    request = {key: value for key, value in payload.items() if key != "run_id"}
+    supplied_id = payload.get("run_id")
+    try:
+        run_id = UUID(supplied_id) if isinstance(supplied_id, str) else None
+        if "run_id" in payload and run_id is None:
+            raise ValueError("run_id")
+    except ValueError as exc:
+        raise HTTPException(422, "动态运行 ID 必须为 UUID") from exc
+    if run_id is None:
+        return dynamics.simulate(request, LIB)
+    cancelled = Event()
+    with DYNAMIC_RUNS_LOCK:
+        if run_id in DYNAMIC_RUNS:
+            raise HTTPException(409, "此动态运行 ID 正在使用")
+        DYNAMIC_RUNS[run_id] = cancelled
+    try:
+        return dynamics.simulate(request, LIB, cancel=cancelled.is_set)
+    finally:
+        with DYNAMIC_RUNS_LOCK:
+            DYNAMIC_RUNS.pop(run_id)
+
+
+@app.delete("/api/simulate/dynamic/{run_id}")
+def cancel_dynamic(run_id: UUID):
+    with DYNAMIC_RUNS_LOCK:
+        active = DYNAMIC_RUNS.get(run_id)
+        if active is not None:
+            active.set()
+    return {"cancelled": active is not None}
 
 
 # ---------- 方案存取（JSON 文件，不上数据库） ----------

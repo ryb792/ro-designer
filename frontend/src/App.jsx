@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, addEdge } from 'reactflow'
-import { getComponents, simulate, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles } from './api.js'
+import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles } from './api.js'
 import { captureAssemblyViews } from './assemblyCapture.js'
 import { buildAssembly, edgeId, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
@@ -12,6 +12,7 @@ import Palette from './Palette.jsx'
 import Canvas from './Canvas.jsx'
 import Inspector from './Inspector.jsx'
 import Results, { ScenarioBar } from './Results.jsx'
+import DynamicSimulation from './DynamicSimulation.jsx'
 import Bom, { partsList } from './Bom.jsx'
 import './assembly.css'
 
@@ -88,6 +89,10 @@ export default function App() {
   const [showWires, setShowWires] = useState(false)
   const [tab, setTab] = useState('params')
   const [busy, setBusy] = useState(false)
+  const [simulationMode, setSimulationMode] = useState('steady')
+  const [dynamicRun, setDynamicRun] = useState(null)
+  const [dynamicBusy, setDynamicBusy] = useState(false)
+  const dynamicRunId = useRef(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState('')
@@ -425,15 +430,20 @@ export default function App() {
     } catch (reason) { if (ticket === loadIndex.current) setError(`删除失败：${reason.message}`) }
   }
 
-  async function runSim(scenarioNodes) {
+  function validSimulationRoutes() {
     const invalidRoutes = layout === '3d' ? Object.values(scene.routes).filter(route => !route.valid) : []
     if (invalidRoutes.length) {
       setError(invalidRoutes.some(route => route.locked)
         ? '请先复核有冲突的锁定管路，再按装配管长仿真。'
         : '请先处理草稿水管，再使用装配路径长度仿真。原理图可单独运行逻辑水路。')
       setTab('checks')
-      return
+      return false
     }
+    return true
+  }
+
+  async function runSim(scenarioNodes) {
+    if (!validSimulationRoutes()) return
     const current = projectRef.current
     const runLayout = layout
     const input = Array.isArray(scenarioNodes)
@@ -446,11 +456,47 @@ export default function App() {
       const data = await simulate(input)
       if (current !== projectRef.current || activeLayout.current !== runLayout) return
       setResult(data)
+      setSimulationMode('steady')
       setTab('results')
     } catch (reason) {
       if (current === projectRef.current && activeLayout.current === runLayout) setError(`仿真失败：${reason.message}`)
     }
     finally { setBusy(false) }
+  }
+
+  async function runDynamic(config) {
+    if (dynamicRunId.current || busy || !validSimulationRoutes()) return null
+    const runId = crypto.randomUUID()
+    const input = analysisGraph
+    const mode = layout === '3d' ? 'assembly' : 'schematic'
+    dynamicRunId.current = runId
+    setDynamicBusy(true)
+    setError('')
+    try {
+      const data = await simulateDynamic({ ...config, graph: input, mode, run_id: runId })
+      setDynamicRun({ data, input, mode })
+      return data
+    } catch (reason) {
+      setError(`动态仿真失败：${reason.message}`)
+      return null
+    } finally {
+      dynamicRunId.current = null
+      setDynamicBusy(false)
+    }
+  }
+
+  async function stopDynamic() {
+    const runId = dynamicRunId.current
+    if (!runId) return
+    try {
+      const reply = await cancelDynamic(runId)
+      if (!reply.cancelled && dynamicRunId.current === runId) {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        if (dynamicRunId.current === runId) await cancelDynamic(runId)
+      }
+    } catch (reason) {
+      if (dynamicRunId.current === runId) setError(`取消动态仿真失败：${reason.message}`)
+    }
   }
 
   async function doExport(options) {
@@ -510,6 +556,9 @@ export default function App() {
   const status = scene.diagnostics.length ? `${scene.diagnostics.length} 项需检查` : '几何检查通过'
   const tabs = layout === '3d' ? [['params', '属性'], ['checks', '检查'], ['bom', '材料'], ['results', '仿真']]
     : [['params', '参数'], ['results', '仿真'], ['bom', '材料']]
+  const dynamicOpen = tab === 'results' && simulationMode === 'dynamic'
+  const dynamicMode = layout === '3d' ? 'assembly' : 'schematic'
+  const staleDynamic = dynamicRun && (dynamicRun.input !== analysisGraph || dynamicRun.mode !== dynamicMode)
 
   return <main className="app cad-app">
     <header className="topbar cad-topbar">
@@ -568,7 +617,7 @@ export default function App() {
           </>}
         </div>
         {layout === '2d' ? <>
-          <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy} />
+          <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy || dynamicBusy} />
           <div className="canvas-wrap"><ReactFlowProvider><Canvas
             nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
             onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
@@ -595,7 +644,7 @@ export default function App() {
           </button>}
         </footer>
       </section>
-      <aside className="rightbar cad-rightbar">
+      <aside className={`rightbar cad-rightbar${dynamicOpen ? ' cad-dynamic-sidebar' : ''}`}>
         <div className="rtabs">{tabs.map(([name, label]) => <button key={name} type="button"
           className={tab === name ? 'active' : ''} onClick={() => setTab(name)}>{label}</button>)}</div>
         {tab === 'params' && (layout === '3d' ? <AssemblyPanel item={selectedItem} route={selectedRoute}
@@ -613,10 +662,23 @@ export default function App() {
         {tab === 'checks' && <AssemblyChecks scene={scene} onLocate={id => select({ kind: scene.byId[id] ? 'component' : 'tube', id })} />}
         {tab === 'bom' && <Bom nodes={nodes} lib={lib} routes={layout === '3d' ? scene.routes : null}
           onLocate={id => select({ kind: 'tube', id })} />}
-        {tab === 'results' && <div className="cad-simulation">
-          {layout === '3d' && <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy} assembly />}
-          <Results result={result} graph={analysisGraph} lib={lib} assembly={layout === '3d'} />
-        </div>}
+        <div className="cad-simulation" hidden={tab !== 'results'}>
+          <div className="cad-tools simulation-modes" aria-label="仿真模式">
+            {[['steady', '稳态'], ['dynamic', '动态']].map(([value, label]) => <button key={value} type="button"
+              className={simulationMode === value ? 'active' : ''} aria-pressed={simulationMode === value}
+              onClick={() => setSimulationMode(value)}>{label}</button>)}
+          </div>
+          {simulationMode === 'steady' && tab === 'results' && <>
+            {layout === '3d' && <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy || dynamicBusy} assembly />}
+            <Results result={result} graph={analysisGraph} lib={lib} assembly={layout === '3d'} />
+          </>}
+          <div hidden={simulationMode !== 'dynamic'}>
+            {staleDynamic && <p className="sim-context" role="status">方案或分析模式已变更。下方结果来自上次运行的方案快照。</p>}
+            <DynamicSimulation graph={analysisGraph} lib={lib} mode={dynamicMode} busy={dynamicBusy}
+              onRun={runDynamic} onCancel={stopDynamic} result={dynamicRun?.data} resultGraph={dynamicRun?.input}
+              onLocate={id => nodes.some(node => node.id === id) && select({ kind: 'component', id })} />
+          </div>
+        </div>
       </aside>
     </div>
     {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} hasResult={Boolean(result)}

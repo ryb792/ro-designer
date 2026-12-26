@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node tests/components3d.test.js && node tests/componentFlow.test.js && node tests/routing3d.test.js && node tests/sampleAssembly.test.js && node tests/view3d.test.js && node tests/cutList.test.js && node tests/measurements.test.js && node tests/designExport.test.js"
+    "test": "node tests/components3d.test.js && node tests/componentFlow.test.js && node tests/routing3d.test.js && node tests/sampleAssembly.test.js && node tests/view3d.test.js && node tests/cutList.test.js && node tests/measurements.test.js && node tests/designExport.test.js && node tests/dynamicSimulation.test.js"
   },
   "dependencies": {
     "react": "^18.3.1",

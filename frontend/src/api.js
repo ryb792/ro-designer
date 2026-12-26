@@ -17,6 +17,16 @@ export const simulate = (graph) =>
     body: JSON.stringify(graph),
   })
 
+export const simulateDynamic = (request) => jfetch('/api/simulate/dynamic', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(request),
+})
+
+export const cancelDynamic = (runId) => jfetch(`/api/simulate/dynamic/${encodeURIComponent(runId)}`, {
+  method: 'DELETE',
+})
+
 export const listSchemes = () => jfetch('/api/schemes')
 export const saveScheme = (name, payload) =>
   jfetch(`/api/schemes/${encodeURIComponent(name)}`, {

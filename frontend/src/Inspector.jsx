@@ -52,12 +52,16 @@ function Field({ def, value, onChange }) {
 }
 
 function NumericParam({ def, value, onChange }) {
-  const current = String(value)
+  const current = value == null ? '' : String(value)
   const [text, setText] = useState(current)
   useEffect(() => { setText(current) }, [current])
   return <input type="number" step="any" value={text} min={def.min} max={def.max}
     onChange={event => setText(event.target.value)}
     onBlur={event => {
+      if (def.default === null && event.target.value === '') {
+        if (value != null) onChange(null)
+        return
+      }
       const number = event.target.valueAsNumber
       if (!event.target.validity.valid || !Number.isFinite(number)) setText(current)
       else if (number !== value) onChange(number)

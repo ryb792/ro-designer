@@ -14,7 +14,7 @@ export function defaultGraph() {
     N('n6', 'pump', { h0: 8, q_work: 0.6, p_work: 5.0, current_a: 1.5 }, 800, 130),
     N('n7', 'ro_mem', { gpd: 75, p_test: 4.14, rejection: 97 }, 950, 120),
     N('n8', 'check_valve', {}, 1130, 220),
-    N('n9', 'high_switch', { p_off: 2.5, p_on: 2.0 }, 1280, 220),
+    N('n9', 'high_switch', { p_off: 2.5, p_on: 2.0, contact_now: 'closed' }, 1280, 220),
     N('n10', 'tee', {}, 1430, 215),
     N('n11', 'ball_valve', {}, 1580, 130),
     N('n12', 'tank', { mode: 'charging', p_now: 2.2 }, 1720, 120),
