@@ -2,6 +2,8 @@
 
 GitHub Actions 使用 `.github/workflows/windows-build.yml` 在 Windows x64 环境从源码运行测试和构建。推送 `main` 会生成可下载的构建产物，推送版本标签（例如 `v1.1.0`）会发布通过测试的 ZIP 和 SHA-256 校验文件。ZIP 内含 `RO-Designer.exe`、项目许可及第三方声明。
 
+正式版的新增和修复写入 [更新日志](../CHANGELOG.md)。发布工作流从标签对应的 `## vX.Y.Z - YYYY-MM-DD` 小节生成 Release 说明。没有对应小节时，GitHub 会生成变更说明。
+
 ## 本机复现
 
 在干净的 Windows x64 环境使用官方 Python 3.13 和 Node.js。构建环境包含的原生 DLL 会进入可执行文件，使用同一个 Python 发行环境构建和打包。
@@ -25,4 +27,4 @@ Compress-Archive -LiteralPath 'dist/RO-Designer.exe','dist/THIRD-PARTY-NOTICES.t
 Get-FileHash -LiteralPath 'dist/RO-Designer-Windows-x64.zip' -Algorithm SHA256
 ```
 
-GitHub Release 应指向生成安装包的源码提交。上传 ZIP 并在发布说明中写入 SHA-256。方案文件保存在用户目录，发布文件仅取上述三个路径。
+GitHub Release 应指向生成发行包的源码提交。工作流校验后发布 ZIP 和对应的 SHA-256 文件。方案文件保存在用户目录，发行包只包含上述三个路径。
