@@ -210,6 +210,27 @@ class DynamicAcceptanceTests(unittest.TestCase):
         for key in ("inlet_l", "waste_l", "membrane_l", "tank_l"):
             self.assertAlmostEqual(a[key], b[key], delta=max(0.001, abs(b[key]) * 0.001), msg=key)
 
+    def test_t12_inlet_receiving_backflow_does_not_set_flush_tds(self):
+        graph = {"nodes": [
+            {"id": "feed", "component_id": "inlet", "params": {"p_in": 1, "tds_in": 300}},
+            {"id": "split", "component_id": "tee", "params": {}},
+            {"id": "ball", "component_id": "ball_valve", "params": {}},
+            {"id": "tank", "component_id": "tank", "params": {"tds_tank": 12}},
+            {"id": "flush", "component_id": "flush_valve_2way", "params": {"open": True}},
+            {"id": "drain", "component_id": "ratio_valve", "params": {"open_pct": 100}},
+        ], "edges": [
+            {"from_node": a, "from_port": ap, "to_node": b, "to_port": bp}
+            for a, ap, b, bp in (("feed", "out", "split", "p1"), ("split", "p2", "ball", "in"),
+                                  ("ball", "out", "tank", "in"), ("split", "p3", "flush", "in"),
+                                  ("flush", "out", "drain", "in"))
+        ]}
+        result = self.completed(request(graph, 1, pressure_bar=1.5))
+        for sample in result["samples"]:
+            self.assertLess(sample["flows_lmin"]["inlet"], 0)
+            self.assertGreater(sample["flows_lmin"]["flush"], 0)
+            self.assertAlmostEqual(sample["flush_source_tds_ppm"]["flush"], 12, places=8)
+        self.assert_water_balance(result)
+
     def test_t14_illegal_inputs_explain_failure(self):
         payload = request(circuit_graph(), 12, pressure_bar=2.2)
         repeat_id, invalid_port, invalid_tank, duplicate_event = [copy.deepcopy(payload) for _ in range(4)]

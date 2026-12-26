@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from urllib.error import URLError
+from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
 
@@ -80,6 +81,47 @@ def verify_bundle(url):
     }).startswith(b"%PDF-"):
         raise RuntimeError("Packaged designer failed to export a PDF.")
 
+    unsupported = json.loads(fetch(url + "api/simulate/dynamic", {"graph": graph, "duration_s": 10}))
+    if unsupported["ok"] or unsupported["status"] != "stopped" or unsupported["samples"]:
+        raise RuntimeError("Packaged dynamic solver accepted a project without a tank.")
+
+
+def verify_dynamic(url):
+    from test_pure_flush import pure_flush_graph
+
+    graph = pure_flush_graph(冲洗阀开=False)
+    scheme_url = url + "api/schemes/" + quote("定时纯水冲洗验收")
+    json.loads(fetch(scheme_url, {"graph": graph}))
+    saved = json.loads(fetch(scheme_url))["graph"]
+    payload = {
+        "graph": saved, "mode": "schematic", "duration_s": 13,
+        "initial_state": {"pressure_bar": 2.5, "tds_ppm": 12, "contacts": {"n9": False}},
+        "events": [
+            {"time_s": 2, "component_id": "n24", "parameter": "open", "value": True},
+            {"time_s": 9, "component_id": "n24", "parameter": "open", "value": False},
+        ],
+    }
+    dynamic_url = url + "api/simulate/dynamic"
+    result = json.loads(fetch(dynamic_url, payload))
+    if not result["ok"] or result["status"] != "completed" or result["elapsed_s"] != 13:
+        raise RuntimeError(f"Packaged dynamic solver failed: {result['diagnostics']}")
+    before, after = [row for row in result["samples"] if row["time_s"] == 2]
+    if (before["phase"], after["phase"], before["valves"]["n24"], after["valves"]["n24"]) != (
+        "before", "after", False, True,
+    ):
+        raise RuntimeError("Packaged dynamics failed to record the scheduled valve transition.")
+    totals = result["totals"]
+    if (totals["flush_l"] <= 0 or totals["pump_runtime_s"] != 0
+            or abs(totals["flush_l"] - totals["waste_l"]) > 0.001
+            or abs(totals["water_balance_error_l"]) > 0.001):
+        raise RuntimeError(f"Packaged pure-water flush failed the water-balance check: {totals}")
+    reloaded = json.loads(fetch(scheme_url))["graph"]
+    if graph != saved or graph != reloaded:
+        raise RuntimeError("Packaged simulation changed the saved project.")
+    rerun = json.loads(fetch(dynamic_url, {**payload, "graph": reloaded}))
+    if result != rerun:
+        raise RuntimeError("Packaged dynamic simulation changed after reopening the project.")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -94,13 +136,15 @@ def main():
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         try:
-            verify_bundle(wait_for_server(process, data / "desktop.log"))
+            url = wait_for_server(process, data / "desktop.log")
+            verify_bundle(url)
+            verify_dynamic(url)
         finally:
             if process.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 process.wait(timeout=10)
-    print("Checked the Windows x64 executable, bundled frontend, catalog, simulation and PDF export.")
+    print("Checked Windows x64 offline: bundled frontend, steady and dynamic simulation, saved project and PDF export.")
 
 
 if __name__ == "__main__":

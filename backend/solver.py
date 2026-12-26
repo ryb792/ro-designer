@@ -665,7 +665,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
         frozen_j, frozen_paths = analyze_components()
         if frozen_paths:
             warn.append(f"检测到无源死水区（泵断电/阀门隔离后的封闭水段）：{len(frozen_paths)} 条路径无流动，"
-                        "该区段压力不确定（N/A）。这是稳态仿真的固有局限，动态过程属二期")
+                        "该区段压力不确定（N/A）。")
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in frozen_paths]
             continue
         feed_tds_by_path = _membrane_feed_tds(net, tds_in_default, dynamic)
@@ -1006,7 +1006,9 @@ def _propagate_tds(net: Network, p, q_vals, live, *, strict=False) -> dict:
     for eid, e in net.elems.items():
         if e.comp_id == "inlet":
             j = e.junc_of_port.get("out")
-            if j is not None:
+            # A pressure boundary receiving reverse flow is a sink. It does not
+            # replace the TDS of the water arriving from the tank or another feed.
+            if j is not None and (not strict or net_flow[j] < -1e-9):
                 tds = e.params.get("tds_in", 300.0)
                 fixed_src[j] = None if strict and tds is None else float(tds)
         elif e.comp_id == "tank" and e.params.get("mode", "charging") == "charging":

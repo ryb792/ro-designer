@@ -30,3 +30,21 @@
 按等温气囊和桶水均匀混合估算。计算可以处理制水、待机、用水、缺水和按计划冲洗。冲洗曲线表示冲洗水量、来源 TDS 和控制状态。膜壳及管内的滞留容积、水锤、材料疲劳和压力容器或饮用水检测不在 V1 模型范围内。
 
 实机校准需记录同一台设备的有效总容积、预充、额定表压、开关实测动作点、进水压力和水质。分别量取空桶至停机、用水至回充、定时冲洗三个周期的时间和纯水、废水量。GGdot 方案将关键指标相对实测误差 10% 以内作为校准目标。本分支的软件验收使用固定测试图及参考参数，实机误差尚未测量。 [设计和 T01–T16 验收方案](https://chatgpt.com/space/page_c227529192fc81918cde5b9cfab3b6a4)
+
+## 软件验收
+
+| 条目 | 验收覆盖 |
+| --- | --- |
+| T01、T02、T11 | `tests/test_tank_physics.py` 检查 Boyle 模型正反转换、恒流充放时间和桶水 TDS 混合 |
+| T03–T10 | `tests/test_dynamic.py` 验证空桶充水、满桶待机、取水重启、触点记忆、低压保护、周期冲洗、并行用水和排空回充 |
+| T12–T14 | 同一套测试核对全系统水量与桶盐量守恒、倒流时的冲洗 TDS、步长减半、异常输入、求解和额定压力停止以及取消 |
+| T15 | 自动化测试对比原理图和展开后的实际管路，Windows 界面验收检查待复核锁管时拒绝提交三维请求 |
+| T16 | 稳态、电路、三维、保存、PDF 和 CSV 回归。Windows 离线程序用修正后的实际冲洗图检查保存再打开、重复运行、图表与 CSV 逐行对应 |
+
+在 Windows 上从已构建的前端本地打包，并运行冻结版 API 验收脚本。
+
+```powershell
+npm.cmd run build --prefix frontend
+.\build_desktop.ps1 -Name RO-Designer-Dynamics-V1
+.\.desktop-venv\Scripts\python.exe tests/smoke_windows_exe.py dist/RO-Designer-Dynamics-V1.exe
+```
