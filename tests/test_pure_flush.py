@@ -52,13 +52,12 @@ def pure_flush_graph(faucet_open=0, tank_mode="charging", p_now=2.5,
          "params": {"mode": tank_mode, "volume_g": 3.2, "p_pre": 0.4,
                     "p_now": p_now, "tds_tank": 12}},
         {"id": "n23", "component_id": "check_valve", "params": {}},   # 高压开关前逆止阀（用户加装）
-        {"id": "n9", "component_id": "high_switch",
-         "params": {"p_off": 2.5, "p_on": 2.0, "contact_now": "open"}},
         {"id": "n13", "component_id": "t33", "params": {}},
         {"id": "n14", "component_id": "faucet", "params": {"open_pct": faucet_open}},
         {"id": "n24", "component_id": "flush_valve_2way",
          "params": {"open": 冲洗阀开, "q_rated": 1.5, "dp_rated": 2.0, "current_a": 0.3}},
         {"id": "n25", "component_id": "tee", "params": {}},           # RO 进水端三通B
+        {"id": "n26", "component_id": "tee", "params": {}},           # 龙头和冲洗分流三通
         {"id": "n15", "component_id": "ratio_valve",
          "params": {"open_pct": 100}},                                # 废水阀全开（冲洗排放）
         {"id": "n17", "component_id": "power", "params": {"max_a": 2.0}},
@@ -66,18 +65,17 @@ def pure_flush_graph(faucet_open=0, tank_mode="charging", p_now=2.5,
     water = [
         ("n1", "out", "n2", "in"), ("n2", "out", "n3", "in"), ("n3", "out", "n4", "in"),
         ("n4", "out", "n5", "in"), ("n5", "out", "n20", "in"), ("n20", "out", "n6", "in"),
-        ("n6", "out", "n7", "in"),
         ("n7", "perm", "n8", "in"),
         ("n8", "out", "n10", "p1"),
         ("n10", "p2", "n11", "in"), ("n11", "out", "n12", "in"),
-        # 用水支路：三通A → 逆止阀B(n23) → 高压开关(n9) → T33 → 鹅颈龙头
-        ("n10", "p3", "n23", "in"), ("n23", "out", "n9", "in"),
+        # 用水支路：三通A → 分流三通 → 逆止阀B(n23) → 高压开关(n9) → T33 → 鹅颈龙头
+        ("n10", "p3", "n26", "p1"), ("n26", "p2", "n23", "in"),
+        ("n23", "out", "n9", "in"),
         ("n9", "out", "n13", "in"), ("n13", "out", "n14", "in"),
         # RO 浓水 → 废水阀全开 → 排放
         ("n7", "conc", "n15", "in"),
-        # 纯水冲洗通路：三通A → 冲洗阀(n24) → RO 进水端三通B(n25) ─┬→ 泵出水侧
-        #                                                       └→ RO 膜进水口
-        ("n10", "p3", "n24", "in"),
+        # 纯水冲洗通路：分流三通 → 冲洗阀(n24) → RO 进水端三通B(n25)
+        ("n26", "p3", "n24", "in"),
         ("n24", "out", "n25", "p1"), ("n25", "p2", "n7", "in"),
         ("n6", "out", "n25", "p3"),
     ]
@@ -113,6 +111,17 @@ def show(tag, r):
 
 
 def main():
+    graph = pure_flush_graph()
+    node_ids = [node["id"] for node in graph["nodes"]]
+    assert len(node_ids) == len(set(node_ids)), "方案元件 ID 不得重复"
+    water_endpoints = []
+    for edge in graph["edges"]:
+        for end in ("from", "to"):
+            port = edge[f"{end}_port"]
+            if not port.startswith("e"):
+                water_endpoints.append((edge[f"{end}_node"], port))
+    assert len(water_endpoints) == len(set(water_endpoints)), "每个水口只能连接一次"
+
     # 场景1：YYC-2s 冲洗周期中（冲洗阀开、桶满 2.5、龙头关）
     # 预期：泵停（桶压 2.5 ≥ 断开值 2.5，且逆止阀隔离）、冲洗流 ~0.26 L/min、膜壳被桶水置换
     r1 = solver.solve(pure_flush_graph(冲洗阀开=True, p_now=2.5), LIB)
