@@ -62,7 +62,7 @@ function CutList({ rows, draftCount, lockedConflictCount, onLocate }) {
   </section>
 }
 
-function partsList(nodes, lib, tubeGroups) {
+export function partsList(nodes, lib, tubeGroups) {
   const definitions = new Map(lib.components.map(component => [component.id, component]))
   const quantities = new Map()
   const straightLengths = new Map()

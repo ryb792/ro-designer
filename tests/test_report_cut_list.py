@@ -35,7 +35,7 @@ class ReportCutListTests(unittest.TestCase):
         report_rows = [call.args[0] for call in tables.call_args_list]
         self.assertEqual([table[0][0] for table in report_rows], ["元件", "配件", "管段编号"])
         self.assertEqual([row[1:4] for row in report_rows[1][1:-1]],
-                         [["0.400 m", 2, 2], ["0.200 m", "—", "—"], ["0.800 m", 1, 1]])
+                         [["0.400 m", 2, 2], ["0.200 m", "-", "-"], ["0.800 m", 1, 1]])
         self.assertEqual([row[-1] for row in report_rows[2][1:]], ["800.0", "200.0"])
 
     def test_legacy_pipe_without_cut_payload_still_appears_in_cost_table(self):

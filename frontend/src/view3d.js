@@ -7,7 +7,7 @@ export function frameBox(bounds, camera, direction, minimumDistance) {
   const target = bounds.getCenter(new Vector3())
   const backward = direction.clone().normalize()
   const right = new Vector3().crossVectors(VERTICAL, backward)
-  if (right.lengthSq() < 1e-8) right.set(1, 0, 0)
+  if (!right.lengthSq()) right.set(1, 0, 0)
   else right.normalize()
   const up = new Vector3().crossVectors(backward, right)
   const tanVertical = Math.tan(camera.getEffectiveFOV() * Math.PI / 360) * FRAME_FILL

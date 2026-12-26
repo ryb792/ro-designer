@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Box3, PerspectiveCamera, Vector3 } from 'three'
+import { createAssemblyViewCamera } from '../src/assemblyCapture.js'
 import { frameBox } from '../src/view3d.js'
 
 const presets = [[0.78, 0.55, 1], [0, 1, 0.001], [0, 0, 1], [1, 0, 0]]
@@ -10,6 +11,10 @@ function assertFits(bounds, aspect, direction) {
   const { target, position } = frameBox(bounds, camera, new Vector3(...direction), 30)
   camera.position.copy(position)
   camera.lookAt(target)
+  assertFramed(bounds, camera)
+}
+
+function assertFramed(bounds, camera) {
   camera.updateMatrixWorld()
 
   for (const x of [bounds.min.x, bounds.max.x]) {
@@ -33,4 +38,31 @@ test('framing keeps an above-counter faucet visible across narrow and wide views
 test('framing includes off-center objects after orbiting', () => {
   const bounds = new Box3(new Vector3(-380, -2, -655), new Vector3(1400, 1020, 265))
   assertFits(bounds, 0.65, [-0.35, 0.72, -1])
+})
+
+test('printed orthographic views and the current angle frame the complete assembly', () => {
+  const bounds = new Box3(new Vector3(-380, -2, -655), new Vector3(1400, 1020, 265))
+  const aspect = 1400 / 950
+  for (const view of ['iso', 'front', 'top', 'right']) {
+    const camera = createAssemblyViewCamera(bounds, view, aspect)
+    assert.ok(camera.isOrthographicCamera)
+    assertFramed(bounds, camera)
+  }
+  for (const direction of [[-0.35, 0.72, -1], [1e-7, 1, 0]]) {
+    const camera = createAssemblyViewCamera(bounds, 'current', aspect, { direction, fov: 39 })
+    assert.ok(camera.isPerspectiveCamera)
+    assertFramed(bounds, camera)
+  }
+  assertFramed(bounds, createAssemblyViewCamera(bounds, 'current', aspect, null))
+})
+
+test('orthographic framing fits visible parts rather than an empty box around the assembly', () => {
+  const cabinet = new Box3(new Vector3(-380, 0, -260), new Vector3(380, 650, 260))
+  const faucet = new Box3(new Vector3(280, 620, 160), new Vector3(350, 920, 215))
+  const bounds = cabinet.clone().union(faucet)
+  const tight = createAssemblyViewCamera(bounds, 'iso', 1400 / 950, null, [cabinet, faucet])
+  const loose = createAssemblyViewCamera(bounds, 'iso', 1400 / 950)
+  assert.ok(tight.top < loose.top)
+  assertFramed(cabinet, tight)
+  assertFramed(faucet, tight)
 })

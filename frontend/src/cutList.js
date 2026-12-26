@@ -80,6 +80,10 @@ function encodeCell(value) {
   return `"${safe.replaceAll('"', '""')}"`
 }
 
+export function recordsCsv(records) {
+  return `\uFEFF${records.map(record => record.map(encodeCell).join(',')).join('\r\n')}\r\n`
+}
+
 export function cutListCsv(rows) {
   const records = [
     ['管段编号', '起点', '终点', '外径 (mm)', '内径 (mm)', '最小弯曲半径 (mm)', '裁管长度 (mm)', '连接 ID'],
@@ -88,5 +92,5 @@ export function cutListCsv(rows) {
       row.cutLength.toFixed(1), row.id,
     ]),
   ]
-  return `\uFEFF${records.map(record => record.map(encodeCell).join(',')).join('\r\n')}\r\n`
+  return recordsCsv(records)
 }

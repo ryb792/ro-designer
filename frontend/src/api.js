@@ -28,8 +28,8 @@ export const loadScheme = (name) => jfetch(`/api/schemes/${encodeURIComponent(na
 export const deleteScheme = (name) =>
   jfetch(`/api/schemes/${encodeURIComponent(name)}`, { method: 'DELETE' })
 
-export async function downloadReport(payload, filename) {
-  const res = await fetch('/api/report', {
+export async function downloadDesignFiles(payload) {
+  const res = await fetch('/api/design-export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -39,10 +39,12 @@ export async function downloadReport(payload, filename) {
     try { msg = (await res.json()).detail || msg } catch { /* ignore */ }
     throw new Error(msg)
   }
+  const disposition = res.headers.get('content-disposition') || ''
+  const filename = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
   const blob = await res.blob()
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = filename || '净水器设计方案.pdf'
+  a.download = filename ? decodeURIComponent(filename) : '净水器设计资料'
   a.click()
-  URL.revokeObjectURL(a.href)
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }

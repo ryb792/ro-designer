@@ -6,6 +6,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
@@ -124,21 +125,38 @@ def delete_scheme(name: str):
 
 
 # ---------- PDF 报告 ----------
+def download_file(contents, content_type, filename):
+    suffix = Path(filename).suffix
+    return Response(contents, media_type=content_type, headers={
+        "Content-Disposition": f"attachment; filename=\"RO-Designer{suffix}\"; filename*=UTF-8''{quote(filename)}",
+    })
+
+
 @app.post("/api/report")
 def make_report(payload: dict):
-    from urllib.parse import quote
     from report import build_report  # 延迟导入
     try:
         pdf_bytes = build_report(payload, LIB)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"报告生成失败：{type(e).__name__}: {e}")
     safe = clean_filename(str(payload.get("title") or "净水器设计方案")) or "report"
-    # Content-Disposition 头只能 latin-1：ASCII 回退名 + RFC 5987 percent-encoding
-    ascii_name = safe.encode("ascii", "ignore").decode() or "report"
-    return Response(pdf_bytes, media_type="application/pdf",
-                    headers={"Content-Disposition":
-                             f"attachment; filename=\"{ascii_name}.pdf\"; "
-                             f"filename*=UTF-8''{quote(safe)}.pdf"})
+    return download_file(pdf_bytes, "application/pdf", f"{safe}.pdf")
+
+
+@app.post("/api/design-export")
+def design_export(payload: dict):
+    from design_export import build_design_export
+
+    title = clean_filename(str(payload.get("title") or ""))[:100].rstrip(". ") or "净水器设计方案"
+    if title.split(".", 1)[0].rstrip().upper() in WINDOWS_DEVICE_NAMES:
+        title = f"RO-{title}"
+    try:
+        filename, content_type, contents = build_design_export(payload, LIB, title)
+    except ValueError as reason:
+        raise HTTPException(422, str(reason)) from reason
+    except Exception as reason:
+        raise HTTPException(500, f"资料生成失败：{reason}") from reason
+    return download_file(contents, content_type, filename)
 
 
 # ---------- 前端静态托管 ----------

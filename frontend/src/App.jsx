@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, addEdge } from 'reactflow'
-import { getComponents, simulate, listSchemes, saveScheme, loadScheme, deleteScheme, downloadReport } from './api.js'
+import { getComponents, simulate, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles } from './api.js'
+import { captureAssemblyViews } from './assemblyCapture.js'
 import { buildAssembly, edgeId, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
 import AssemblyViewport from './AssemblyViewport.jsx'
 import { defaultGraph } from './defaultGraph.js'
-import { buildCutList } from './cutList.js'
+import { cutExport, exportAssemblyDetails, materialCsv, needsViews, parseDesignFile } from './designExport.js'
+import ExportDialog from './ExportDialog.jsx'
 import Palette from './Palette.jsx'
 import Canvas from './Canvas.jsx'
 import Inspector from './Inspector.jsx'
 import Results, { ScenarioBar } from './Results.jsx'
-import Bom from './Bom.jsx'
+import Bom, { partsList } from './Bom.jsx'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -86,6 +88,9 @@ export default function App() {
   const [showWires, setShowWires] = useState(false)
   const [tab, setTab] = useState('params')
   const [busy, setBusy] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportBusy, setExportBusy] = useState(false)
+  const [exportError, setExportError] = useState('')
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [schemes, setSchemes] = useState([])
@@ -93,6 +98,8 @@ export default function App() {
   const [activeName, setActiveName] = useState('')
   const [saveNote, setSaveNote] = useState('')
   const projectRef = useRef(empty)
+  const cameraViewRef = useRef(null)
+  const importInput = useRef(null)
   const savedRef = useRef(null)
   const saves = useRef(Promise.resolve())
   const loadIndex = useRef(0)
@@ -334,6 +341,7 @@ export default function App() {
     setSaveNote('')
     setError('')
     savedRef.current = null
+    cameraViewRef.current = null
     setView({ preset: 'iso' })
   }
 
@@ -384,6 +392,25 @@ export default function App() {
     } catch (reason) { if (ticket === loadIndex.current) setError(`读取失败：${reason.message}`) }
   }
 
+  async function importDesign(file) {
+    if (!file) return
+    const ticket = ++loadIndex.current
+    try {
+      const { graph: imported, title } = parseDesignFile(await file.text())
+      const next = fromGraph(imported, lib)
+      if (next.nodes.length !== imported.nodes.length || next.edges.length !== imported.edges.length) {
+        throw new Error('方案含有当前元件库不支持的元件或连接')
+      }
+      await flushNamedScheme()
+      if (ticket !== loadIndex.current) return
+      resetProject(next)
+      setSchemeName(title)
+      setSaveNote('已导入')
+    } catch (reason) {
+      if (ticket === loadIndex.current) setError(`导入方案失败：${reason.message}`)
+    }
+  }
+
   async function doDelete() {
     if (!activeName || !globalThis.confirm(`删除已保存的方案「${activeName}」？`)) return
     const ticket = ++loadIndex.current
@@ -426,22 +453,38 @@ export default function App() {
     finally { setBusy(false) }
   }
 
-  async function doReport() {
-    const title = schemeName.trim() || '净水器设计方案'
-    setBusy(true)
+  async function doExport(options) {
+    setExportBusy(true)
+    setExportError('')
     try {
-      const cut = layout === '3d' ? buildCutList(nodes, scene.routes) : null
-      const assembly_cut = cut && { routes: cut.rows.filter(row => row.valid),
-        draftCount: cut.draftCount, lockedConflictCount: cut.lockedConflictCount,
-        diagnosticCount: scene.diagnostics.length }
-      await downloadReport({ title, graph: analysisGraph, result: cut?.draftCount ? null : result,
-        lib_version: lib.version, assembly_cut }, `${title}.pdf`)
-    } catch (reason) { setError(`报告导出失败：${reason.message}`) }
-    finally { setBusy(false) }
+      // Give the dialog a paint before generating the offline canvas images.
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const { title, files, sections, views, author, revision, notes } = options
+      const assembly_views = needsViews(files, sections)
+        ? await captureAssemblyViews({ scene, cabinet: assembly.cabinet, views,
+          currentCamera: cameraViewRef.current, showFlow, showWires })
+        : []
+      const { cut, report: assembly_cut, csv: cut_csv } = cutExport(nodes, scene)
+      const materials = partsList(nodes, lib, cut.groups)
+      const report_meta = { author: author.trim(), revision: revision.trim(), notes: notes.trim() }
+      const project_data = files.includes('project') ? { format: 'ro-designer', version: 1, title, graph } : undefined
+      const logical_graph = { nodes: graph.nodes, edges: graph.edges }
+      const assembly_details = exportAssemblyDetails(logical_graph, scene, assembly.cabinet)
+      const simulation_mode = layout === '3d' ? '三维装配 · 实际管长与高差' : '原理图 · 逻辑水路'
+      await downloadDesignFiles({ title, files, sections, report_meta, project_data,
+        graph: { nodes: analysisGraph.nodes, edges: analysisGraph.edges }, logical_graph, assembly_views,
+        assembly_details, assembly_cut, material_rows: materials, result, simulation_mode, lib_version: lib.version,
+        cut_csv: files.includes('cuts') ? cut_csv : undefined,
+        bom_csv: files.includes('bom') ? materialCsv(materials) : undefined,
+      })
+      setExportOpen(false)
+    } catch (reason) { setExportError(`导出失败：${reason.message}`) }
+    finally { setExportBusy(false) }
   }
 
   useEffect(() => {
     function onKey(event) {
+      if (exportOpen) return
       const mod = event.ctrlKey || event.metaKey
       const key = event.key.toLowerCase()
       if (mod && key === 's') { event.preventDefault(); doSave(); return }
@@ -475,19 +518,26 @@ export default function App() {
         <button type="button" onClick={() => newProject(empty)}>新建</button>
         <select aria-label="打开方案" value="" onChange={event => {
           if (event.target.value === 'sample') newProject(makeSample(lib))
+          else if (event.target.value === 'import') importInput.current?.click()
           else if (event.target.value.startsWith('saved:')) doLoad(event.target.value.slice(6))
         }}>
           <option value="">打开方案</option>
           <option value="sample">厨下 RO 参考方案</option>
+          <option value="import">导入方案 JSON…</option>
           {schemes.map(scheme => <option key={scheme.name} value={`saved:${scheme.name}`}>{scheme.name}</option>)}
         </select>
+        <input type="file" hidden ref={importInput} accept=".json,application/json" onChange={event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          importDesign(file)
+        }} />
         <input className="scheme-input" aria-label="方案名称" placeholder="方案名称"
           value={schemeName} onChange={event => { setSchemeName(event.target.value); setSaveNote('') }} />
         <button type="button" className="cad-primary" onClick={doSave} title="保存方案 (Ctrl+S)">保存</button>
         <span className="save-status" role="status">{saveNote}</span>
       </div>
       <div className="cad-project-actions cad-file-tools">
-        <button type="button" onClick={doReport} disabled={busy}>导出 PDF</button>
+        <button type="button" disabled={busy} onClick={() => { setExportError(''); setExportOpen(true) }}>导出资料</button>
         <button type="button" className="danger" onClick={doDelete} disabled={!activeName}>删除方案</button>
       </div>
     </header>
@@ -526,6 +576,7 @@ export default function App() {
           </ReactFlowProvider></div>
         </> : <AssemblyViewport
           scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}
+          cameraViewRef={cameraViewRef}
           snap={snap} showWires={showWires} showFlow={showFlow} workPoint={workPoint} view={view} onView={preset => setView({ preset })}
           onSelect={select} onPort={onPort} onAdd={(type, point) => addComponent(type, point)}
           onTransform={(id, position, rotation) => changePlacement(id, { position: position.map(decimal), rotation: rotation.map(decimal) })}
@@ -568,5 +619,7 @@ export default function App() {
         </div>}
       </aside>
     </div>
+    {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} hasResult={Boolean(result)}
+      onClose={() => setExportOpen(false)} onExport={doExport} busy={exportBusy} error={exportError} />}
   </main>
 }
