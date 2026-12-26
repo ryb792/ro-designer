@@ -8,14 +8,18 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Platform](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#快速开始)
-[![Runs offline](https://img.shields.io/badge/本机运行-不联网-green)](#快速开始)
+[![Windows 构建](https://github.com/ryb792/ro-designer/actions/workflows/windows-build.yml/badge.svg?branch=main)](https://github.com/ryb792/ro-designer/actions/workflows/windows-build.yml)
+[![Runs offline](https://img.shields.io/badge/本机运行-不联网-green)](#windows-离线桌面版)
+
+**[下载 Windows x64 离线版](https://github.com/ryb792/ro-designer/releases/latest)** · [从源码运行](#从源码运行)
 
 </div>
 
 ---
 
 设计文件保存在本机。默认工作台打开一套五级有桶 RO 参考装配，可直接编辑或新建空白方案。
+
+![新版三维装配工作台，显示五级有桶 RO 样机和导出资料入口](docs/ui-3d.png)
 
 1. 在「属性」填写柜内净空，给水槽、存水弯、铰链等固定物添加占位包络。添加三维元件，再用坐标或轴向手柄移动和旋转。元件外形、接口尺寸和备注可逐件修改。
 2. 开启「流向」可看元件上的箭头。选中元件时，属性栏列出水流方向。点「接管」并选两个水口即可自动布管，选中水管后可手动增删路径点或拖动手柄。
@@ -35,7 +39,7 @@ DIY 一台 RO 净水器，网上资料要么是经验帖（说不清为什么）
 | **物理布管** | 按毫米处理管外径、出管方向、接口直线留量和相切圆弧。区分英制 1/4″（6.35 mm）和公制 6 mm，支持自定义管材尺寸 |
 | **装配检查** | 检测柜内边界、元件外形包络、滤瓶与 RO 膜拆装空间，以及管路自交、管与部件及管与管的间隙 |
 | **键盘操作** | M 移动 · R 旋转 · C 接管 · Delete 删除 · Ctrl+Z/Y 撤销重做 · Ctrl+D 复制 · Ctrl+S 保存 |
-| **稳态水力仿真** | 节点压力、各元件流量/压降、产水流量、废水比、回收率、产水/浓水 TDS（Newton 迭代 + least_squares 兜底，残差自检 <1e-6） |
+| **稳态水力仿真** | 节点压力、流量、压降、产水量、废水比、回收率与 TDS，附数值残差和流量守恒检查 |
 | **电路与控制逻辑** | 回路连通性判定 + 水-电耦合定点迭代：水压→开关触点（迟滞）→负载通电→重解水力。完整复现**制水 / 满桶停机 / 用水自启 / 缺水保护 / 冲洗**等经典闭环；电源容量检查 |
 | **工况与测试** | 龙头/泵/冲洗/压力桶/电脑板动作一键切换；滤芯堵塞度模拟寿命末期；进水压力、TDS 扫描曲线 |
 | **实测校准** | 填实测纯水 TDS 与产水流量（支持 250ml 杯计时法），自动算偏差 |
@@ -44,7 +48,9 @@ DIY 一台 RO 净水器，网上资料要么是经验帖（说不清为什么）
 
 ## Windows 离线桌面版
 
-双击 `dist/RO-Designer-3D.exe`。需要 64 位 Windows、已安装的 Microsoft Edge 及支持 WebGL 2 的绘图环境。桌面程序在专用窗口中运行，自带项目依赖，无需安装 Python 或 Node。桌面版方案保存在 `%LOCALAPPDATA%\RO Designer\schemes`。
+从 [GitHub Releases](https://github.com/ryb792/ro-designer/releases/latest) 下载 `RO-Designer-Windows-x64.zip`，解压后双击 `RO-Designer.exe`。需要 64 位 Windows、已安装的 Microsoft Edge 及支持 WebGL 2 的绘图环境。桌面程序自带项目运行依赖，方案保存在 `%LOCALAPPDATA%\RO Designer\schemes`。
+
+发布包由 GitHub Actions 在 Windows 上从源码测试、构建并打包。构建记录和每次成功构建的产物可在 [Windows 构建工作流](https://github.com/ryb792/ro-designer/actions/workflows/windows-build.yml) 查看。
 
 点三维视图右上角的「适合窗口」，可在当前视角显示整套装配，包括台面上的龙头。
 
