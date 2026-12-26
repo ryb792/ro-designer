@@ -636,13 +636,19 @@
       "model": "orifice",
       "hydro": true,
       "icon": "valve",
-      "desc": "接 RO 膜浓水口后，限制浓水流量形成回收率。DIY 常用进水电磁阀+流量调节阀组合。出口直排下水。",
+      "desc": "接 RO 膜浓水口后，限制浓水流量形成回收率。可将出口接至下水口；出口未接管时按直排下水计算。",
       "ports": [
         {
           "id": "in",
           "label": "入",
           "side": "left",
           "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "废水出",
+          "side": "right",
+          "dir": "out"
         }
       ],
       "params": [
@@ -662,7 +668,7 @@
           "default": 5.5,
           "min": 1.0,
           "max": 8.0,
-          "desc": "约等于膜工作压力（浓水口压力−大气）"
+          "desc": "使用厂家给出的阀两端标定压差"
         },
         {
           "key": "open_pct",
@@ -688,13 +694,19 @@
       "model": "orifice",
       "hydro": true,
       "icon": "valve",
-      "desc": "与废水比阀并联的冲洗旁路，通电时打开大流量冲刷膜面。接电路时由电脑板冲洗输出/开关控制；没接电路按开度参数。",
+      "desc": "与废水比阀并联的冲洗旁路，通电时打开大流量冲刷膜面。接电路时按控制回路运行，未接电路时按开度参数。出口可接下水管，未接管时按直排计算。",
       "ports": [
         {
           "id": "in",
           "label": "入",
           "side": "left",
           "dir": "in"
+        },
+        {
+          "id": "out",
+          "label": "冲洗排水出",
+          "side": "right",
+          "dir": "out"
         },
         {
           "id": "e_plus",
@@ -1886,6 +1898,28 @@
         "qty_mode": "per_unit",
         "unit_price": 8,
         "source": "示例预算，按下水管外径选型后询价"
+      }
+    },
+    {
+      "id": "drain_outlet",
+      "name": "下水口（2分快接）",
+      "category": "storage",
+      "model": "orifice",
+      "hydro": true,
+      "icon": "valve",
+      "desc": "水槽下水管上的独立排水终点。可连接废水限流器，也可在下水口前用三通汇合正常废水与冲洗排水。采用通大气排水边界。",
+      "ports": [
+        { "id": "in", "label": "排水入", "side": "left", "dir": "in" }
+      ],
+      "params": [
+        { "key": "q_rated", "label": "排水标定流量", "unit": "L/min", "default": 2.0, "min": 0.1, "max": 10 },
+        { "key": "dp_rated", "label": "排水标定压差", "unit": "bar", "default": 0.02, "min": 0.001, "max": 0.5 }
+      ],
+      "bom": {
+        "item": "下水口（2分快接排水接头）",
+        "qty_mode": "per_unit",
+        "unit_price": 8,
+        "source": "示例预算，按现场下水口尺寸选型后询价"
       }
     },
     {

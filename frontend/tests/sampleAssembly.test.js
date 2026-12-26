@@ -13,13 +13,18 @@ test('the five-stage built-in cabinet has room for every tube and service volume
   const scene = buildAssembly(graph.nodes, graph.edges, makeAssembly(graph.nodes, true))
   const waterRoutes = Object.values(scene.routes)
 
-  assert.equal(waterRoutes.length, 17)
+  assert.equal(waterRoutes.length, 20)
   assert.equal(scene.wires.length, 10)
   assert.equal(scene.items.length, graph.nodes.length)
   assert.equal(scene.byId.n14.countertop, true)
   assert.ok(Math.abs(scene.byId.n14.placement.position[1] + scene.byId.n14.spec.mountingHeight - 650) < 1e-9)
   assert.deepEqual(scene.diagnostics, [])
   assert.ok(waterRoutes.every(route => route.valid && route.cutLength > route.length))
+  assert.equal(scene.byId.drain.spec.ports.in.outerDiameter, 6.35)
+  assert.deepEqual(waterRoutes.filter(route => route.edge.target === 'waste-join' || route.edge.target === 'drain')
+    .map(route => [route.edge.source, route.edge.target]), [
+    ['n15', 'waste-join'], ['n21', 'waste-join'], ['waste-join', 'drain'],
+  ])
 })
 
 test('cabinet obstructions survive loading and block a route and an intersecting component', () => {

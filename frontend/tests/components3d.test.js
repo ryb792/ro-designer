@@ -38,6 +38,15 @@ function frontSurface(model, x, y, distance) {
   return ray.intersectObject(model, true)[0]?.point.z
 }
 
+test('the drain outlet has a visible pipe wall and an open bore', () => {
+  const spec = getComponentSpec('drain_outlet')
+  const [width, height, depth] = spec.size
+  const model = makeComponentModel('drain_outlet', spec)
+  assert.ok(frontSurface(model, 0, height * 0.85, depth) > width * 0.45)
+  const through = new Raycaster(new Vector3(0, height + 10, 0), new Vector3(0, -1, 0))
+  assert.deepEqual(through.intersectObject(model, true), [])
+})
+
 test('the RO membrane and postfilter include a continuous horizontal shell beneath their rings', () => {
   for (const [type, params] of [['ro_mem', {}], ['ro_mem', { gpd: 400 }], ['t33', {}]]) {
     const spec = getComponentSpec(type, params)

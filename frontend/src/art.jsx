@@ -254,6 +254,15 @@ const ART = {
       <rect x="44" y="40" width="32" height="14" rx="2" fill={C.metalL} stroke={C.metalD} strokeWidth="1.2" />
     </>
   ),
+  drain_outlet: () => (
+    <>
+      {hx(8, 40, 54, 40)}
+      <path d="M50 23h22v39H50z" fill={C.metalL} stroke={C.metalD} strokeWidth="1.5" />
+      <ellipse cx="61" cy="22" rx="15" ry="6" fill={C.dark} stroke={C.metalD} strokeWidth="1.5" />
+      <path d="M46 59h30v7H46z" fill={C.metal} stroke={C.metalD} strokeWidth="1.5" />
+      <path d="M61 32v18m-5-5 5 5 5-5" fill="none" stroke={C.waterD} strokeWidth="2" />
+    </>
+  ),
   check_valve: () => (
     <>
       {hx(8, 40, 44, 40)}{hx(76, 40, 112, 40)}

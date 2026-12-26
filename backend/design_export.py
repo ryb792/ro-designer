@@ -4,10 +4,12 @@ import base64
 import binascii
 import io
 import json
+import re
 import struct
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from report import build_report
+from simulation_export import dynamic_csv, selected_runs
 
 
 FILE_TYPES = {"pdf", "project", "cuts", "bom", "simulation", "views"}
@@ -66,6 +68,29 @@ def csv_bytes(payload, key, error_message):
     return value.encode("utf-8")
 
 
+def simulation_files(payload, lib, title):
+    runs = selected_runs(payload)
+    if runs is None:
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise ValueError("请先运行当前方案的仿真")
+        yield f"{title}-仿真.json", "application/json", json_bytes({
+            "title": title, "mode": payload.get("simulation_mode"), "result": result,
+        })
+        return
+    if not runs:
+        raise ValueError("请至少勾选一项要导出的仿真结果")
+    for index, run in enumerate(runs, 1):
+        label = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", run["name"]).strip(" .")[:56].rstrip(" .")
+        stem = f"{title}-{index:02d}-{label or '仿真'}"
+        if run["kind"] == "steady":
+            yield f"{stem}-稳态仿真.json", "application/json", json_bytes({"title": title, **run})
+        else:
+            timeseries, events = dynamic_csv(run, lib)
+            yield f"{stem}-动态时序.csv", "text/csv; charset=utf-8", timeseries
+            yield f"{stem}-动态事件.csv", "text/csv; charset=utf-8", events
+
+
 def build_design_export(payload, lib, title):
     requested = payload.get("files")
     if (not isinstance(requested, list) or not requested
@@ -92,12 +117,7 @@ def build_design_export(payload, lib, title):
         documents.append((f"{title}-材料清单.csv", "text/csv; charset=utf-8",
                           csv_bytes(payload, "bom_csv", "没有可导出的材料清单")))
     if "simulation" in files:
-        result = payload.get("result")
-        if not isinstance(result, dict):
-            raise ValueError("请先运行当前方案的仿真")
-        documents.append((f"{title}-仿真.json", "application/json", json_bytes({
-            "title": title, "mode": payload.get("simulation_mode"), "result": result,
-        })))
+        documents.extend(simulation_files(payload, lib, title))
     if "views" in files:
         for name, image in images:
             documents.append((f"{title}-{name}.png", "image/png", image))

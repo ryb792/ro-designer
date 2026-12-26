@@ -29,6 +29,11 @@
 .export-choice:hover { background: #f1f6fc; }
 .export-choice input { flex: none; width: auto; margin: 0; accent-color: #12609d; }
 .export-choice small { display: block; color: #66798b; }
+.export-run-list { display: grid; gap: 4px; max-height: 172px; overflow: auto; }
+.export-run-list .export-choice { background: #f5f8fc; padding: 7px 9px; }
+.export-run-list .export-choice:hover { background: #eaf2fa; }
+.export-run-list .export-choice span { overflow-wrap: anywhere; }
+.export-run-note { margin: 8px 0 0; color: #576a7e; font-size: 11px; line-height: 1.5; }
 .export-error { color: #a33028; background: #fff2ed; padding: 9px 11px; border-radius: 6px; }
 .export-footer { border-top: 1px solid #dbe3ec; background: #f7fafc; }
 .export-footer span { color: #4c647b; font-size: 11px; }

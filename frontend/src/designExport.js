@@ -2,7 +2,7 @@ import { buildCutList, cutListCsv, recordsCsv } from './cutList.js'
 
 export const EXPORT_FILES = [
   ['pdf', '设计报告 PDF'], ['project', '原始方案 JSON'], ['cuts', '裁管清单 CSV'],
-  ['bom', '材料清单 CSV'], ['views', '三维视图 PNG'], ['simulation', '仿真结果 JSON'],
+  ['bom', '材料清单 CSV'], ['views', '三维视图 PNG'], ['simulation', '仿真结果文件'],
 ]
 export const REPORT_SECTIONS = [
   ['overview', '方案总览'], ['assembly', '三维装配'], ['hydraulic', '水路原理图与接口'],
@@ -67,5 +67,8 @@ export function parseDesignFile(text) {
     throw new Error('文件缺少可读取的元件或连线数据')
   }
   const title = typeof source?.title === 'string' ? source.title.trim() : ''
-  return { graph, title }
+  return { graph, title,
+    ...(Array.isArray(source?.simulation_runs) ? { simulation_runs: source.simulation_runs } : {}),
+    ...(source?.result?.ok === true ? { result: source.result, saved_at: source.saved_at } : {}),
+  }
 }

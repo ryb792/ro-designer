@@ -9,7 +9,7 @@ const flow = id => getComponentFlow(components.get(id))
 
 test('one-way water fittings and powered components use catalog water ports', () => {
   for (const id of ['regulator', 'pp', 'udf', 'cto', 'uf', 't33', 'pump', 'check_valve',
-    'solenoid_inlet', 'flush_valve_2way', 'inline_restrictor']) {
+    'solenoid_inlet', 'flush_valve_2way', 'inline_restrictor', 'ratio_valve', 'flush_kit']) {
     assert.deepEqual(flow(id).map(({ from, to }) => [from, to]), [['in', 'out']], id)
   }
 })
@@ -23,7 +23,7 @@ test('the RO membrane has distinct labeled product and concentrate paths', () =>
 
 test('one-sided markers distinguish a source outlet from terminal inlets', () => {
   assert.deepEqual(flow('inlet'), [{ from: null, to: 'out', label: '出' }])
-  for (const id of ['ratio_valve', 'flush_kit', 'faucet', 'drain_saddle']) {
+  for (const id of ['faucet', 'drain_saddle', 'drain_outlet']) {
     assert.deepEqual(flow(id).map(({ from, to }) => [from, to]), [['in', null]], id)
   }
 })

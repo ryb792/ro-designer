@@ -20,6 +20,8 @@ export const samplePlacements = {
   n22: placement([225, 472, 216], [0, 180, 0]),
   n15: placement([92, 467, 216], [0, 180, 0]),
   n21: placement([-23, 392, 215], [0, 180, 0]),
+  'waste-join': placement([-165, 480.5, 224.5], [-90, 180, 0]),
+  drain: placement([-295, 440.35, 216], [0, 90, 0]),
   n17: placement([138, 35, 142]),
   n16: placement([286, 33, 137]),
   n18: placement([-13, 367, -162]),

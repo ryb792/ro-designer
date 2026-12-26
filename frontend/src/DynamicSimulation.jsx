@@ -290,7 +290,7 @@ function DynamicResult({ result, mode, labels, onLocate, settingsChanged }) {
   </section>
 }
 
-export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, busy, result, resultGraph, onLocate }) {
+export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, busy, result, resultGraph, resultConfig, onLocate }) {
   const targets = useMemo(() => dynamicTargets(graph, lib), [graph, lib])
   const original = useMemo(() => defaultDynamicConfig(targets), [targets])
   const referenceKey = JSON.stringify(original)
@@ -369,6 +369,7 @@ export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, b
         {busy && <button type="button" onClick={onCancel}>取消运行</button>}
       </div>
     </form>
-    {result && <DynamicResult result={result} mode={mode} labels={labels} onLocate={onLocate} settingsChanged={lastRun != null && lastRun !== request} />}
+    {result && <DynamicResult result={result} mode={mode} labels={labels} onLocate={onLocate}
+      settingsChanged={resultConfig ? JSON.stringify(resultConfig) !== request : lastRun != null && lastRun !== request} />}
   </div>
 }

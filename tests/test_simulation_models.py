@@ -36,6 +36,19 @@ class SimulationModelsTests(unittest.TestCase):
             self.assertAlmostEqual(self.pressure(solved, "part:out"), setting, places=4)
             self.assertGreater(solved["summary"]["faucet_flow_lmin"], 0)
 
+    def test_waste_valve_preserves_direct_discharge_and_honors_a_connected_outlet(self):
+        source = node("source", "inlet", p_in=1)
+        valve = node("part", "ratio_valve", q_rated=1, dp_rated=1)
+        legacy = solver.solve({"nodes": [source, valve], "edges": [connect("source", "part")]}, LIB)
+        self.assertTrue(legacy["ok"], legacy.get("error"))
+        self.assertEqual(next(e["q_lmin"] for e in legacy["elements"] if e["id"] == "part"), 1)
+
+        connected = series(source, valve, node("end", "drain_outlet", q_rated=1, dp_rated=1))
+        self.assertAlmostEqual(self.pressure(connected, "part:out"), 0.5)
+        measured = {item["id"]: item["q_lmin"] for item in connected["elements"]}
+        self.assertAlmostEqual(measured["part"], 2 ** -0.5, places=4)
+        self.assertEqual(measured["part"], measured["end"])
+
     def test_regulator_neither_boosts_pressure_nor_backfeeds(self):
         source = node("source", "inlet", p_in=2)
         regulator = node("part", "regulator", p_set=2.5, k_local=0.02)

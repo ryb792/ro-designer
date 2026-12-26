@@ -354,6 +354,18 @@ function drainSaddle(model) {
   }
 }
 
+function drainOutlet(model) {
+  const { width, height, depth, lathe, round } = model
+  const radius = Math.min(width, depth) / 2
+  const wall = radius * 0.78
+  lathe('white', [[wall, 0], [radius * 0.94, 0], [radius * 0.94, height * 0.14],
+    [radius * 0.84, height * 0.21], [radius * 0.84, height * 0.68],
+    [radius, height * 0.76], [radius, height], [wall, height], [wall, 0]])
+  lathe('dark', [[radius * 0.83, height * 0.45], [radius * 0.88, height * 0.45],
+    [radius * 0.88, height * 0.65], [radius * 0.83, height * 0.65], [radius * 0.83, height * 0.45]])
+  round('pale', radius * 0.24, [0, height * 0.55, radius * 0.75], [0, height * 0.55, depth / 2], 14)
+}
+
 function buildBody(type, model, spec) {
   switch (type) {
     case 'pp': return filter(model, 'blue')
@@ -390,6 +402,7 @@ function buildBody(type, model, spec) {
     case 'ratio_valve': return valve(model, type)
     case 'mounting_clip': return mountingClip(model)
     case 'drain_saddle': return drainSaddle(model)
+    case 'drain_outlet': return drainOutlet(model)
     case 'pipe': return model.round('pale', Math.min(model.height, model.depth) / 2,
       [-model.width / 2, model.height / 2, 0], [model.width / 2, model.height / 2, 0])
   }

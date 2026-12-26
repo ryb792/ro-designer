@@ -13,6 +13,8 @@ import Canvas from './Canvas.jsx'
 import Inspector from './Inspector.jsx'
 import Results, { ScenarioBar } from './Results.jsx'
 import DynamicSimulation from './DynamicSimulation.jsx'
+import SimulationHistory from './SimulationHistory.jsx'
+import { newSimulationRun, restoreSimulationRuns, sameSimulationGraph } from './simulationHistory.js'
 import Bom, { partsList } from './Bom.jsx'
 import './assembly.css'
 
@@ -91,6 +93,10 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [simulationMode, setSimulationMode] = useState('steady')
   const [dynamicRun, setDynamicRun] = useState(null)
+  const [simulationRuns, setSimulationRuns] = useState([])
+  const [selectedRunId, setSelectedRunId] = useState('')
+  const runsRef = useRef([])
+  const projectScope = useRef(0)
   const [dynamicBusy, setDynamicBusy] = useState(false)
   const dynamicRunId = useRef(null)
   const [exportOpen, setExportOpen] = useState(false)
@@ -101,6 +107,8 @@ export default function App() {
   const [schemes, setSchemes] = useState([])
   const [schemeName, setSchemeName] = useState('')
   const [activeName, setActiveName] = useState('')
+  const schemeNames = useRef(null)
+  schemeNames.current = { activeName, schemeName }
   const [saveNote, setSaveNote] = useState('')
   const projectRef = useRef(empty)
   const cameraViewRef = useRef(null)
@@ -118,7 +126,9 @@ export default function App() {
   const selectedNode = selection?.kind === 'component' ? nodes.find(node => node.id === selection.id) : null
   const selectedItem = scene.byId[selectedNode?.id]
   const selectedRoute = selection?.kind === 'tube' ? scene.routes[selection.id] : null
-  const payload = useMemo(() => ({ graph, result }), [graph, result])
+  const payload = useMemo(() => ({ graph, simulation_runs: simulationRuns }), [graph, simulationRuns])
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload])
+  const selectedRun = simulationRuns.find(run => run.id === selectedRunId)
 
   function updateProject(next) {
     projectRef.current = next
@@ -171,27 +181,68 @@ export default function App() {
     return pending
   }
 
+  function storeSimulationRuns(next) {
+    runsRef.current = next
+    setSimulationRuns(next)
+    const { activeName: savedName, schemeName: entered } = schemeNames.current
+    if (!savedName || savedName !== entered.trim()) return
+    const scope = projectScope.current
+    const data = { graph: graphJson(projectRef.current), simulation_runs: next }
+    enqueueSave(savedName, data).then(() => {
+      if (scope !== projectScope.current || schemeNames.current.activeName !== savedName) return
+      savedRef.current = JSON.stringify(data)
+      if (runsRef.current === next) setSaveNote('仿真历史已保存')
+    }).catch(reason => {
+      if (scope === projectScope.current && schemeNames.current.activeName === savedName) {
+        setError(`仿真历史保存失败：${reason.message}`)
+      }
+    })
+  }
+
+  function selectSimulationRun(id) {
+    setSelectedRunId(id)
+    const run = runsRef.current.find(entry => entry.id === id)
+    if (run) setSimulationMode(run.kind)
+  }
+
+  function switchSimulationMode(kind) {
+    setSimulationMode(kind)
+    setSelectedRunId(runsRef.current.find(run => run.kind === kind)?.id || '')
+  }
+
+  function renameSimulationRun(id, name) {
+    storeSimulationRuns(runsRef.current.map(run => run.id === id ? { ...run, name } : run))
+  }
+
+  function recordSimulation({ id = crypto.randomUUID(), ...record }) {
+    const run = newSimulationRun({ id, ...record, history: runsRef.current })
+    storeSimulationRuns([run, ...runsRef.current])
+    return run
+  }
+
   function flushNamedScheme() {
-    if (!activeName || activeName !== schemeName.trim() || savedRef.current === JSON.stringify(payload)) return saves.current.catch(() => {})
-    return enqueueSave(activeName, payload).then(() => {
-      savedRef.current = JSON.stringify(payload)
+    const current = { graph: graphJson(projectRef.current), simulation_runs: runsRef.current }
+    const key = JSON.stringify(current)
+    if (!activeName || activeName !== schemeName.trim() || savedRef.current === key) return saves.current.catch(() => {})
+    return enqueueSave(activeName, current).then(() => {
+      savedRef.current = key
     })
   }
 
   useEffect(() => {
-    if (!activeName || activeName !== schemeName.trim() || savedRef.current === JSON.stringify(payload)) return undefined
+    if (!activeName || activeName !== schemeName.trim() || savedRef.current === payloadKey) return undefined
     const ticket = loadIndex.current
     const timer = setTimeout(() => {
-      if (ticket !== loadIndex.current) return
+      if (ticket !== loadIndex.current || savedRef.current === payloadKey) return
       enqueueSave(activeName, payload).then(() => {
         if (ticket !== loadIndex.current) return
-        savedRef.current = JSON.stringify(payload)
+        savedRef.current = payloadKey
         setSaveNote('已自动保存')
         refreshSchemes()
       }).catch(() => { if (ticket === loadIndex.current) setSaveNote('自动保存失败') })
     }, 1700)
     return () => clearTimeout(timer)
-  }, [activeName, schemeName, payload])
+  }, [activeName, schemeName, payload, payloadKey])
 
   function select(value) {
     setSelection(value)
@@ -333,9 +384,19 @@ export default function App() {
     setFirstPort(null)
   }
 
-  function resetProject(next) {
+  function resetProject(next, runs = []) {
     loadIndex.current += 1
-    commit(() => next)
+    projectScope.current += 1
+    if (dynamicRunId.current) stopDynamic()
+    past.current = []
+    future.current = []
+    updateProject(next)
+    setResult(null)
+    setDynamicRun(null)
+    runsRef.current = runs
+    setSimulationRuns(runs)
+    setSelectedRunId(runs[0]?.id || '')
+    setSimulationMode(runs[0]?.kind || 'steady')
     setSelection(null)
     setFirstPort(null)
     setWorkPoint(null)
@@ -348,6 +409,13 @@ export default function App() {
     savedRef.current = null
     cameraViewRef.current = null
     setView({ preset: 'iso' })
+  }
+
+  function projectSimulationRuns(source, next) {
+    if (Array.isArray(source.simulation_runs) || !source.result?.ok) return restoreSimulationRuns(source)
+    const schematic = graphJson(next)
+    const restoredScene = buildAssembly(next.nodes, next.edges, next.assembly)
+    return restoreSimulationRuns(source, { schematic, assembly: simulationGraph(schematic, restoredScene.routes) })
   }
 
   async function newProject(next) {
@@ -371,9 +439,10 @@ export default function App() {
       && !globalThis.confirm(`覆盖已保存的方案「${name}」？`)) return
     const ticket = loadIndex.current
     try {
-      const saved = await enqueueSave(name, payload)
+      const current = { graph: graphJson(projectRef.current), simulation_runs: runsRef.current }
+      const saved = await enqueueSave(name, current)
       if (ticket !== loadIndex.current) return
-      savedRef.current = JSON.stringify(payload)
+      savedRef.current = JSON.stringify(current)
       setSchemeName(saved.name)
       setActiveName(saved.name)
       setSaveNote('已保存')
@@ -389,11 +458,12 @@ export default function App() {
       const data = await loadScheme(name)
       if (ticket !== loadIndex.current) return
       const next = fromGraph(data.graph, lib)
-      resetProject(next)
+      const runs = projectSimulationRuns(data, next)
+      resetProject(next, runs)
       setSchemeName(name)
       setActiveName(name)
       setSaveNote('已打开')
-      savedRef.current = JSON.stringify({ graph: graphJson(next), result: null })
+      savedRef.current = JSON.stringify({ graph: graphJson(next), simulation_runs: runs })
     } catch (reason) { if (ticket === loadIndex.current) setError(`读取失败：${reason.message}`) }
   }
 
@@ -401,14 +471,15 @@ export default function App() {
     if (!file) return
     const ticket = ++loadIndex.current
     try {
-      const { graph: imported, title } = parseDesignFile(await file.text())
+      const source = parseDesignFile(await file.text())
+      const { graph: imported, title } = source
       const next = fromGraph(imported, lib)
       if (next.nodes.length !== imported.nodes.length || next.edges.length !== imported.edges.length) {
         throw new Error('方案含有当前元件库不支持的元件或连接')
       }
       await flushNamedScheme()
       if (ticket !== loadIndex.current) return
-      resetProject(next)
+      resetProject(next, projectSimulationRuns(source, next))
       setSchemeName(title)
       setSaveNote('已导入')
     } catch (reason) {
@@ -444,6 +515,7 @@ export default function App() {
 
   async function runSim(scenarioNodes) {
     if (!validSimulationRoutes()) return
+    const scope = projectScope.current
     const current = projectRef.current
     const runLayout = layout
     const input = Array.isArray(scenarioNodes)
@@ -454,18 +526,22 @@ export default function App() {
     setError('')
     try {
       const data = await simulate(input)
-      if (current !== projectRef.current || activeLayout.current !== runLayout) return
-      setResult(data)
+      if (scope !== projectScope.current) return
+      if (current === projectRef.current && activeLayout.current === runLayout) setResult(data)
+      const run = data.ok && recordSimulation({ kind: 'steady', mode: runLayout === '3d' ? 'assembly' : 'schematic',
+        graph: input, result: data })
+      setSelectedRunId(run?.id || '')
       setSimulationMode('steady')
       setTab('results')
     } catch (reason) {
-      if (current === projectRef.current && activeLayout.current === runLayout) setError(`仿真失败：${reason.message}`)
+      if (scope === projectScope.current) setError(`仿真失败：${reason.message}`)
     }
     finally { setBusy(false) }
   }
 
   async function runDynamic(config) {
     if (dynamicRunId.current || busy || !validSimulationRoutes()) return null
+    const scope = projectScope.current
     const runId = crypto.randomUUID()
     const input = analysisGraph
     const mode = layout === '3d' ? 'assembly' : 'schematic'
@@ -474,10 +550,14 @@ export default function App() {
     setError('')
     try {
       const data = await simulateDynamic({ ...config, graph: input, mode, run_id: runId })
+      if (scope !== projectScope.current) return null
       setDynamicRun({ data, input, mode })
+      const run = data.samples?.length && recordSimulation({ id: runId, kind: 'dynamic', mode: mode,
+        graph: input, result: data, config })
+      setSelectedRunId(run?.id || '')
       return data
     } catch (reason) {
-      setError(`动态仿真失败：${reason.message}`)
+      if (scope === projectScope.current) setError(`动态仿真失败：${reason.message}`)
       return null
     } finally {
       dynamicRunId.current = null
@@ -487,6 +567,7 @@ export default function App() {
 
   async function stopDynamic() {
     const runId = dynamicRunId.current
+    const scope = projectScope.current
     if (!runId) return
     try {
       const reply = await cancelDynamic(runId)
@@ -495,7 +576,7 @@ export default function App() {
         if (dynamicRunId.current === runId) await cancelDynamic(runId)
       }
     } catch (reason) {
-      if (dynamicRunId.current === runId) setError(`取消动态仿真失败：${reason.message}`)
+      if (dynamicRunId.current === runId && scope === projectScope.current) setError(`取消动态仿真失败：${reason.message}`)
     }
   }
 
@@ -505,7 +586,8 @@ export default function App() {
     try {
       // Give the dialog a paint before generating the offline canvas images.
       await new Promise(resolve => setTimeout(resolve, 0))
-      const { title, files, sections, views, author, revision, notes } = options
+      const { title, files, sections, views, author, revision, notes, runIds } = options
+      const simulation_runs = simulationRuns.filter(run => runIds.includes(run.id))
       const assembly_views = needsViews(files, sections)
         ? await captureAssemblyViews({ scene, cabinet: assembly.cabinet, views,
           currentCamera: cameraViewRef.current, showFlow, showWires })
@@ -513,13 +595,13 @@ export default function App() {
       const { cut, report: assembly_cut, csv: cut_csv } = cutExport(nodes, scene)
       const materials = partsList(nodes, lib, cut.groups)
       const report_meta = { author: author.trim(), revision: revision.trim(), notes: notes.trim() }
-      const project_data = files.includes('project') ? { format: 'ro-designer', version: 1, title, graph } : undefined
+      const project_data = files.includes('project') ? { format: 'ro-designer', version: 1, title, graph,
+        ...(simulation_runs.length ? { simulation_runs } : {}) } : undefined
       const logical_graph = { nodes: graph.nodes, edges: graph.edges }
       const assembly_details = exportAssemblyDetails(logical_graph, scene, assembly.cabinet)
-      const simulation_mode = layout === '3d' ? '三维装配 · 实际管长与高差' : '原理图 · 逻辑水路'
       await downloadDesignFiles({ title, files, sections, report_meta, project_data,
         graph: { nodes: analysisGraph.nodes, edges: analysisGraph.edges }, logical_graph, assembly_views,
-        assembly_details, assembly_cut, material_rows: materials, result, simulation_mode, lib_version: lib.version,
+        assembly_details, assembly_cut, material_rows: materials, simulation_runs, lib_version: lib.version,
         cut_csv: files.includes('cuts') ? cut_csv : undefined,
         bom_csv: files.includes('bom') ? materialCsv(materials) : undefined,
       })
@@ -558,7 +640,10 @@ export default function App() {
     : [['params', '参数'], ['results', '仿真'], ['bom', '材料']]
   const dynamicOpen = tab === 'results' && simulationMode === 'dynamic'
   const dynamicMode = layout === '3d' ? 'assembly' : 'schematic'
-  const staleDynamic = dynamicRun && (dynamicRun.input !== analysisGraph || dynamicRun.mode !== dynamicMode)
+  const selectedSteady = selectedRun?.kind === 'steady' ? selectedRun : null
+  const selectedDynamic = selectedRun?.kind === 'dynamic' ? selectedRun : null
+  const resultBasis = selectedRun || (dynamicOpen && dynamicRun && { graph: dynamicRun.input, mode: dynamicRun.mode })
+  const staleRun = resultBasis && (resultBasis.mode !== dynamicMode || !sameSimulationGraph(resultBasis.graph, analysisGraph))
 
   return <main className="app cad-app">
     <header className="topbar cad-topbar">
@@ -666,22 +751,26 @@ export default function App() {
           <div className="cad-tools simulation-modes" aria-label="仿真模式">
             {[['steady', '稳态'], ['dynamic', '动态']].map(([value, label]) => <button key={value} type="button"
               className={simulationMode === value ? 'active' : ''} aria-pressed={simulationMode === value}
-              onClick={() => setSimulationMode(value)}>{label}</button>)}
+              onClick={() => switchSimulationMode(value)}>{label}</button>)}
           </div>
+          <SimulationHistory runs={simulationRuns} selected={selectedRun} onSelect={selectSimulationRun} onRename={renameSimulationRun} />
+          {staleRun && <p className="sim-context" role="status">此结果使用运行时的方案快照，与当前方案或分析模式不同。</p>}
           {simulationMode === 'steady' && tab === 'results' && <>
             {layout === '3d' && <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy || dynamicBusy} assembly />}
-            <Results result={result} graph={analysisGraph} lib={lib} assembly={layout === '3d'} />
+            <Results result={selectedSteady?.result ?? result} graph={selectedSteady?.graph ?? analysisGraph} lib={lib}
+              assembly={selectedSteady ? selectedSteady.mode === 'assembly' : layout === '3d'} />
           </>}
           <div hidden={simulationMode !== 'dynamic'}>
-            {staleDynamic && <p className="sim-context" role="status">方案或分析模式已变更。下方结果来自上次运行的方案快照。</p>}
             <DynamicSimulation graph={analysisGraph} lib={lib} mode={dynamicMode} busy={dynamicBusy}
-              onRun={runDynamic} onCancel={stopDynamic} result={dynamicRun?.data} resultGraph={dynamicRun?.input}
+              onRun={runDynamic} onCancel={stopDynamic} result={selectedDynamic?.result ?? dynamicRun?.data}
+              resultGraph={selectedDynamic?.graph ?? dynamicRun?.input} resultConfig={selectedDynamic?.config}
               onLocate={id => nodes.some(node => node.id === id) && select({ kind: 'component', id })} />
           </div>
         </div>
       </aside>
     </div>
-    {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} hasResult={Boolean(result)}
+    {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} simulationRuns={simulationRuns}
+      preferredRunId={selectedRunId}
       onClose={() => setExportOpen(false)} onExport={doExport} busy={exportBusy} error={exportError} />}
   </main>
 }

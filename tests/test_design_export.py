@@ -1,4 +1,5 @@
 import base64
+import csv
 import io
 import json
 import sys
@@ -9,6 +10,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from design_export import build_design_export
+import report
 
 
 PIXEL = base64.b64decode(
@@ -17,6 +19,30 @@ PIXEL = base64.b64decode(
 VIEW = {"id": "iso", "label": "等轴总览",
         "data_url": "data:image/png;base64," + base64.b64encode(PIXEL).decode("ascii")}
 GRAPH = {"nodes": [], "edges": [], "assembly": {"tubes": {"lock": {"cutLength": 210}}}}
+
+
+def steady_run():
+    return {"id": "steady-1", "name": "两种方案/验收", "kind": "steady", "mode": "assembly",
+            "result": {"ok": True, "summary": {"perm_flow_lmin": 0.25}}}
+
+
+def dynamic_run():
+    return {
+        "id": "dynamic-1", "name": "两种方案:验收", "kind": "dynamic", "mode": "schematic",
+        "created_at": "2026-12-26T09:00:00Z",
+        "result": {"ok": False, "status": "cancelled", "duration_s": 30, "elapsed_s": 10, "totals": {"flush_l": 0.04},
+                   "samples": [
+                       {"time_s": 0, "tank_volume_l": 4.8, "tank_pressure_bar": 2.2, "tank_tds_ppm": None},
+                       {"time_s": 2, "phase": "before", "tank_volume_l": 4.8, "tank_pressure_bar": 2.2},
+                       {"time_s": 2, "phase": "after", "tank_volume_l": 4.8, "tank_pressure_bar": 2.2,
+                        "flows_lmin": {"tank": -0.18, "flush": 0.18}, "pumps": {"n6": False},
+                        "valves": {"=n24": True}, "component_flows_lmin": {"n24:main": 0.18}},
+                       {"time_s": 10, "tank_volume_l": 4.78, "tank_pressure_bar": 2.15},
+                   ],
+                   "events": [{"time_s": 2, "kind": "valve_change", "component_id": "=n24",
+                               "before": False, "after": True, "reason": '开始计时，阀门"打开"'}],
+                   "diagnostics": [{"time_s": 10, "message": "用户取消，结果仅包含已计算时段"}]},
+    }
 
 
 class DesignExportTests(unittest.TestCase):
@@ -51,6 +77,54 @@ class DesignExportTests(unittest.TestCase):
         for views in ([], [{**VIEW, "data_url": "data:image/png;base64,!!"}], [VIEW, VIEW]):
             with self.subTest(views=views), self.assertRaises(ValueError):
                 build_design_export({"files": ["views"], "assembly_views": views}, {}, "柜内")
+
+    def test_legacy_single_simulation_keeps_filename_and_json_shape(self):
+        payload = {"files": ["simulation"], "simulation_mode": "原理图", "result": steady_run()["result"]}
+        name, content_type, data = build_design_export(payload, {}, "柜内")
+        self.assertEqual((name, content_type), ("柜内-仿真.json", "application/json"))
+        self.assertEqual(json.loads(data), {"title": "柜内", "mode": "原理图", "result": payload["result"]})
+
+    def test_selected_runs_write_steady_json_and_two_complete_dynamic_csvs(self):
+        runs = [dynamic_run(), steady_run()]
+        payload = {"files": ["simulation"], "simulation_runs": runs}
+        name, content_type, data = build_design_export(payload, {}, "客户方案")
+        self.assertEqual((name, content_type), ("客户方案-设计资料.zip", "application/zip"))
+        with ZipFile(io.BytesIO(data)) as bundle:
+            self.assertEqual(bundle.namelist(), [
+                "客户方案-01-两种方案验收-动态时序.csv",
+                "客户方案-01-两种方案验收-动态事件.csv",
+                "客户方案-02-两种方案验收-稳态仿真.json",
+            ])
+            timeseries, events, steady = [bundle.read(item) for item in bundle.namelist()]
+        self.assertTrue(timeseries.startswith(b"\xef\xbb\xbf") and events.startswith(b"\xef\xbb\xbf"))
+        rows = list(csv.DictReader(io.StringIO(timeseries.decode("utf-8-sig"))))
+        self.assertEqual([row["时间 (s)"] for row in rows], ["0", "2", "2", "10"])
+        self.assertEqual([row["采样相位"] for row in rows], ["", "切换前", "切换后", ""])
+        self.assertEqual(rows[0]["桶水 TDS (ppm)"], "")
+        self.assertEqual(rows[2]["桶净流量 (L/min)"], "-0.18")
+        self.assertEqual(rows[2]["流路 n24:main (L/min)"], "0.18")
+        event = next(csv.DictReader(io.StringIO(events.decode("utf-8-sig"))))
+        self.assertEqual(event["元件 ID"], "'=n24")
+        self.assertEqual((event["切换前"], event["切换后"]), ("关", "开"))
+        self.assertEqual(event["原因"], '开始计时，阀门"打开"')
+        self.assertEqual(json.loads(steady)["result"], runs[1]["result"])
+
+    def test_explicit_empty_and_duplicate_or_invalid_runs_are_rejected(self):
+        bad_time = dynamic_run()
+        bad_time["result"]["samples"][0]["time_s"] = float("inf")
+        for runs in ([], [steady_run(), steady_run()], [bad_time]):
+            with self.subTest(runs=runs), self.assertRaisesRegex(ValueError, "仿真"):
+                build_design_export({"files": ["simulation"], "simulation_runs": runs}, {}, "柜内")
+
+    def test_pdf_uses_only_selected_runs_and_includes_partial_status_and_events(self):
+        with patch.object(report, "Paragraph", wraps=report.Paragraph) as paragraphs:
+            _, _, data = build_design_export({"files": ["pdf"], "sections": ["simulation"],
+                                              "simulation_runs": [dynamic_run()], "result": steady_run()["result"]}, {}, "柜内")
+        self.assertTrue(data.startswith(b"%PDF-"))
+        printed = "\n".join(call.args[0] for call in paragraphs.call_args_list)
+        for phrase in ("已取消", "两种方案:验收", "时序曲线", "关键事件", "阀门切换", "时限内未达到"):
+            self.assertIn(phrase, printed)
+        self.assertNotIn("废水比（废 / 纯）", printed)
 
 
 if __name__ == "__main__":

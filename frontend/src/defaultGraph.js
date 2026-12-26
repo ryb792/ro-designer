@@ -23,6 +23,8 @@ export function defaultGraph() {
     N('n22', 'tee', {}, 1130, 400),
     N('n15', 'ratio_valve', {}, 1280, 400),
     N('n21', 'flush_kit', { current_a: 0.3 }, 1280, 510),
+    N('waste-join', 'tee', {}, 1460, 423),
+    N('drain', 'drain_outlet', {}, 1630, 470),
     N('n17', 'power', { max_a: 2.0 }, 30, 470),
     N('n16', 'controller', { action: 'make_water' }, 190, 470),
     N('n18', 'bracket', {}, 400, 470),
@@ -39,6 +41,8 @@ export function defaultGraph() {
     E('n10', 'p2', 'n11', 'in'), E('n11', 'out', 'n12', 'in'),
     E('n10', 'p3', 'n13', 'in'), E('n13', 'out', 'n14', 'in'),
     E('n7', 'conc', 'n22', 'p1'), E('n22', 'p2', 'n15', 'in'), E('n22', 'p3', 'n21', 'in'),
+    E('n15', 'out', 'waste-join', 'p1'), E('n21', 'out', 'waste-join', 'p3'),
+    E('waste-join', 'p2', 'drain', 'in'),
   ]
   const wires = [
     E('n17', 'e_plus', 'n16', 'dc_plus'),

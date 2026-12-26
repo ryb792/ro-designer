@@ -24,6 +24,8 @@ from reportlab.platypus import (CondPageBreak, Image, KeepTogether, PageBreak, P
                                 Spacer, Table, TableStyle)
 
 from report_diagrams import build_schematic
+from report_dynamic_charts import dynamic_chart_rows
+from simulation_export import MODE_LABELS, STATUS_LABELS, event_label, event_state, run_labels, selected_runs
 
 
 def _register_font(name, paths):
@@ -197,9 +199,10 @@ def _pipe_labels(graph, rows):
     tags = {row["id"]: row["tag"] for row in rows if isinstance(row.get("id"), str)}
     nodes = _records(graph.get("nodes"))
     edges = _records(graph.get("edges"))
-    virtual = {node.get("id") for node in nodes if _mapping(node.get("params")).get("assembly_route") is True}
-    incoming = {edge["to_node"]: edge for edge in edges if edge.get("to_node") in virtual}
-    outgoing = {edge["from_node"]: edge for edge in edges if edge.get("from_node") in virtual}
+    virtual = {node["id"] for node in nodes if isinstance(node.get("id"), str)
+               and _mapping(node.get("params")).get("assembly_route") is True}
+    incoming = {edge["to_node"]: edge for edge in edges if isinstance(edge.get("to_node"), str) and edge["to_node"] in virtual}
+    outgoing = {edge["from_node"]: edge for edge in edges if isinstance(edge.get("from_node"), str) and edge["from_node"] in virtual}
     labels = {}
     for pipe_id in incoming.keys() & outgoing.keys():
         start, end = incoming[pipe_id], outgoing[pipe_id]
@@ -280,7 +283,8 @@ class DesignReport:
         self.cuts, self.draft_count, self.locked_conflict_count = cut or ([], 0, 0)
         self.pipe_labels = _pipe_labels(_mapping(payload.get("graph")), self.cuts)
         self.images = _assembly_images(payload.get("assembly_views"))
-        self.result = {} if self.draft_count else _mapping(payload.get("result"))
+        self.runs = selected_runs(payload)
+        self.result = {} if self.draft_count or self.runs is not None else _mapping(payload.get("result"))
         self.meta = _mapping(payload.get("report_meta"))
         self.title = _text(payload.get("title") or "净水器设计方案")
         self.generated_at = datetime.now()
@@ -310,7 +314,7 @@ class DesignReport:
             keys.append("tubes")
         if self.draft_count or self.assembly_details.get("diagnostics") or self.result.get("checks"):
             keys.append("checks")
-        if self.result.get("ok"):
+        if self.runs or (self.runs is None and self.result.get("ok")):
             keys.append("simulation")
         return keys
 
@@ -319,6 +323,11 @@ class DesignReport:
         electrical = {(node_id, port["id"]) for node_id, definition in types.items()
                       for port in _records(definition.get("ports")) if port.get("id") and port.get("elec")}
         return any((edge.get("from_node"), edge.get("from_port")) in electrical for edge in self.graph["edges"])
+
+    def _section_title(self, key):
+        if key == "simulation" and self.runs is not None:
+            return "仿真结果"
+        return SECTION_TITLES[key]
 
     def _page(self, canvas, doc):
         x = doc.leftMargin + 6
@@ -356,11 +365,12 @@ class DesignReport:
                 continue
             if index == 1 and "overview" not in self.sections:
                 story.append(_para(self.title, S_SMALL))
-            if previous and (previous == "overview" or key in {"assembly", "hydraulic", "electrical", "components"}):
+            if previous and (previous == "overview" or key in {"assembly", "hydraulic", "electrical", "components"}
+                             or key == "simulation" and self.runs):
                 story.append(PageBreak())
             if key != "overview":
                 story.extend([CondPageBreak(86), _para(f"{index:02d}　设计资料", S_EYEBROW),
-                              _para(SECTION_TITLES[key], S_HEADING)])
+                              _para(self._section_title(key), S_HEADING)])
             story.extend(getattr(self, key)())
             previous = key
         doc.build(story, onFirstPage=self._page, onLaterPages=self._page)
@@ -392,7 +402,7 @@ class DesignReport:
         story.append(cards)
         if self.meta.get("notes"):
             story.extend([_para("交付说明", S_SUBHEAD), _para(self.meta["notes"])])
-        labels = [f"{index:02d}  {SECTION_TITLES[key]}" +
+        labels = [f"{index:02d}  {self._section_title(key)}" +
                   ("（总览页）" if key == "assembly" and self.cover_hero and len(self.images) == 1 else "")
                   for index, key in enumerate(self.sections, 1) if key != "overview"]
         if labels:
@@ -512,21 +522,58 @@ class DesignReport:
         rows += [["装配检查", message] for message in diagnostics]
         if not diagnostics and _finite(fallback) and fallback > 0:
             rows.append(["装配检查", f"{fallback} 项待处理，可在工作台检查面板定位。"])
-        for record in _records(self.result.get("checks")):
-            rows.append([record.get("name") or "仿真检查",
-                         "\n".join(str(record[key]) for key in ("state", "detail") if record.get(key))])
-        rows += [["仿真提示", message] for message in self.result.get("warnings", []) if message]
+        results = [(None, self.result)] if self.runs is None else [
+            (run["name"], run["result"]) for run in self.runs if run["kind"] == "steady"
+        ]
+        for name, result in results:
+            prefix = f"{name} · " if name else ""
+            for record in _records(result.get("checks")):
+                rows.append([prefix + str(record.get("name") or "仿真检查"),
+                             "\n".join(str(record[key]) for key in ("state", "detail") if record.get(key))])
+            warnings = result.get("warnings")
+            if isinstance(warnings, list):
+                rows.extend([prefix + "仿真提示", message] for message in warnings if isinstance(message, str) and message)
         notes = self._cut_notices() if "tubes" not in self.sections else []
         if len(rows) > 1:
             return notes + [_table(rows, [39, 138])]
         return notes + [_para("当前导出暂无需要列出的检查项。", S_SMALL)]
 
     def simulation(self):
-        if not self.result.get("ok"):
-            message = "完成管路复核后可生成匹配当前装配的稳态仿真。" if self.draft_count else (
-                self.result.get("error") or "当前方案尚未保存可用的仿真结果。")
+        if self.runs is None:
+            return self._steady_simulation(self.result, self.payload.get("simulation_mode"))
+        if not self.runs:
+            return [_para("本次导出未选入仿真结果。", S_SMALL)]
+        story = []
+        for ordinal, run in enumerate(self.runs, 1):
+            if ordinal > 1:
+                story.append(PageBreak())
+            kind = "动态" if run["kind"] == "dynamic" else "稳态"
+            story.append(_para(f"{ordinal:02d}　{run['name']} · {kind}", S_SUBHEAD))
+            caption = f"{MODE_LABELS[run['mode']]} · 计算输入快照"
+            if run.get("created_at"):
+                caption = f"{caption} · {run['created_at']}"
+            story.append(_para(caption, S_SMALL))
+            if run["kind"] == "dynamic":
+                story.extend(self._dynamic_simulation(run))
+            else:
+                story.extend(self._steady_simulation(run["result"], None, run))
+        return story
+
+    def _steady_simulation(self, result, mode, snapshot=None):
+        if not result.get("ok"):
+            message = "完成管路复核后可生成匹配当前装配的稳态仿真。" if snapshot is None and self.draft_count else (
+                result.get("error") or "当前方案尚未保存可用的仿真结果。")
             return [_para(message, S_SMALL)]
-        s = _mapping(self.result.get("summary"))
+        if snapshot is None:
+            names, node_codes, pipe_labels = self.names, self.node_codes, self.pipe_labels
+        else:
+            names = run_labels(snapshot, {"components": self.definitions.values()})
+            snapshot_nodes = _records(_mapping(snapshot.get("graph")).get("nodes"))
+            real_ids = [node["id"] for node in snapshot_nodes if isinstance(node.get("id"), str)
+                        and _mapping(node.get("params")).get("assembly_route") is not True]
+            node_codes = {node_id: f"C{index:02d}" for index, node_id in enumerate(real_ids, 1)}
+            pipe_labels = _pipe_labels(_mapping(snapshot.get("graph")), self.cuts)
+        s = _mapping(result.get("summary"))
         rows = [["指标", "稳态结果"]]
         for label, key, unit in (
             ("产水流量", "perm_flow_lmin", "L/min"), ("废水流量", "conc_flow_lmin", "L/min"),
@@ -537,36 +584,99 @@ class DesignReport:
         ):
             rows.append([label, _number(s.get(key), unit)])
         story = []
-        if self.payload.get("simulation_mode"):
-            story.append(_para(self.payload["simulation_mode"], S_SMALL))
+        if mode:
+            story.append(_para(mode, S_SMALL))
         story.append(_table(rows, [59, 118]))
         story.append(_para("结果基于输入参数和稳态工况，可用于设计比较和同工况实测对照。", S_SMALL))
         elements = [["元件 / 路径", "流量 (L/min)", "压差 (bar)"]]
-        for entry in _records(self.result.get("elements")):
+        for entry in _records(result.get("elements")):
             element_id = entry.get("id")
-            name = self.pipe_labels.get(element_id) or self.names.get(element_id) or entry.get("name") or element_id or "-"
-            if element_id in self.node_codes:
-                name = f"{self.node_codes[element_id]}　{name}"
+            if not isinstance(element_id, str):
+                element_id = None
+            name = pipe_labels.get(element_id) or names.get(element_id) or entry.get("name") or element_id or "-"
+            if element_id in node_codes:
+                name = f"{node_codes[element_id]}　{name}"
             label = f"{name} · {entry['role']}" if entry.get("role") else name
             elements.append([label, _number(entry.get("q_lmin")), _number(entry.get("dp_bar"))])
         if len(elements) > 1:
             story.extend([*_subheading("元件流量与压差"), _table(elements, [117, 30, 30])])
         nodes = [["水路节点", "压力 (bar)", "TDS (ppm)"]]
-        for entry in _records(self.result.get("nodes")):
-            names = []
-            for member in entry.get("members") or []:
+        for entry in _records(result.get("nodes")):
+            members = []
+            for member in entry.get("members") if isinstance(entry.get("members"), list) else []:
                 element_id, _, port_id = str(member).rpartition(":")
-                code = self.pipe_labels.get(element_id) or self.node_codes.get(element_id)
+                code = pipe_labels.get(element_id) or node_codes.get(element_id)
                 if code:
-                    names.append(f"{code} · {port_id}")
-            label = " / ".join(names) or entry.get("label")
+                    members.append(f"{code} · {port_id}")
+            label = " / ".join(members) or entry.get("label")
             nodes.append([label or "-", _number(entry.get("pressure_bar")), _number(entry.get("tds_ppm"))])
         if len(nodes) > 1:
             story.extend([*_subheading("节点压力与 TDS"), _table(nodes, [117, 30, 30])])
-        control = _mapping(self.result.get("control"))
+        control = _mapping(result.get("control"))
         actions = control.get("actions") or []
         if actions:
             story.extend([_para("控制响应", S_SUBHEAD), *(_para(action, S_SMALL) for action in actions)])
+        return story
+
+    def _dynamic_simulation(self, run):
+        result = run["result"]
+        totals = _mapping(result.get("totals"))
+        status = result.get("status")
+        status_label = STATUS_LABELS.get(status, "状态未记录") if isinstance(status, str) else "状态未记录"
+        progress = f"{_number(result.get('elapsed_s'), 's')} / {_number(result.get('duration_s'), 's')}"
+        story = [_para(f"{status_label} · 计算时段 {progress}", S_BODY if status == "completed" else S_WARNING)]
+        fields = (
+            ("首次充满", "first_full_s", "s"), ("取水后回充", "recovery_s", "s"),
+            ("进水量", "inlet_l", "L"), ("膜产水量", "membrane_l", "L"),
+            ("龙头取水量", "faucet_l", "L"), ("排水量", "waste_l", "L"),
+            ("冲洗流经水量", "flush_l", "L"), ("泵运行时间", "pump_runtime_s", "s"),
+            ("泵启动次数", "pump_starts", ""), ("泵停止次数", "pump_stops", ""),
+            ("水量平衡误差", "water_balance_error_l", "L"), ("桶盐量平衡误差", "tank_salt_balance_error_mg", "mg"),
+        )
+        rows = [["指标", "计算值", "指标", "计算值"]]
+        cells = [(label, ("时限内未达到" if totals.get(key) is None and key in ("first_full_s", "recovery_s")
+                          else _number(totals.get(key), unit))) for label, key, unit in fields]
+        rows.extend([*cells[index], *cells[index + 1]] for index in range(0, len(cells), 2))
+        story.append(_table(rows, [50, 38.5, 50, 38.5]))
+
+        samples = result["samples"]
+        if samples:
+            snapshot_nodes = _records(_mapping(run.get("graph")).get("nodes"))
+            flush_valves = {node["id"] for node in snapshot_nodes if isinstance(node.get("id"), str)
+                            and node.get("component_id") in ("flush_kit", "flush_valve_2way")}
+            if not flush_valves:
+                flush_valves = {key for row in samples for key in _mapping(row.get("flush_source_tds_ppm"))}
+            story.extend(_subheading("时序曲线"))
+            story.extend(dynamic_chart_rows(samples, BODY_WIDTH, FONT, flush_valves))
+        for item in _records(result.get("diagnostics")):
+            if item.get("message"):
+                story.append(_para(f"{_number(item.get('time_s'), 's')} · {item['message']}", S_WARNING))
+        events = result["events"]
+        if events:
+            labels = run_labels(run, {"components": self.definitions.values()})
+            event_intro = [_para("关键事件", S_SUBHEAD)]
+            if len(events) > 28:
+                event_intro.append(_para(f"共 {len(events)} 条事件，报告列出首尾 28 条。完整记录见事件 CSV。", S_SMALL))
+                events = [*events[:14], *events[-14:]]
+            event_rows = [["时间 (s)", "事件与元件", "切换前", "切换后", "原因"]]
+            for event in events:
+                node = event.get("component_id")
+                name = labels.get(node, node) if isinstance(node, str) else None
+                label = event_label(event)
+                before, after = (event_state(event.get(key)) for key in ("before", "after"))
+                event_rows.append([_number(event["time_s"]), f"{label}\n{name}" if name else label,
+                                   before if before != "" else "-", after if after != "" else "-",
+                                   event.get("reason") or "-"])
+            event_table = _table(event_rows, [19, 40, 30, 30, 58])
+            if len(events) <= 6:
+                story.append(KeepTogether([*event_intro, event_table]))
+            else:
+                story.extend([CondPageBreak(86), *event_intro, event_table])
+        assumptions = result.get("assumptions")
+        if isinstance(assumptions, list) and assumptions:
+            story.extend([*_subheading("模型说明"), *(_para(text, S_SMALL) for text in assumptions if isinstance(text, str))])
+        if result.get("input_fingerprint"):
+            story.append(_para(f"输入指纹　{result['input_fingerprint']}", S_SMALL))
         return story
 
     def bom(self):

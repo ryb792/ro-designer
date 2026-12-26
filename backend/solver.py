@@ -367,8 +367,12 @@ class Network:
                 c *= (float(p.get("open_pct", 100)) / 100.0)
                 if c <= 1e-9:
                     continue
-                j0 = list(jp.values())[0]
-                self.paths.append(Path(f"{eid}:atm", "orifice", j0, self.atm, {"c": c}))
+                inlet, outlet = jp["in"], jp.get("out")
+                if outlet is not None and len(self.junctions[outlet].members) > 1:
+                    self.paths.append(Path(f"{eid}:out", "kq2", inlet, outlet, {"k": 1 / c ** 2}))
+                else:
+                    # Legacy drawings terminate waste and flush valves at atmosphere.
+                    self.paths.append(Path(f"{eid}:atm", "orifice", inlet, self.atm, {"c": c}))
             elif e.model == "check":
                 c = float(p.get("q_rated", 1.0)) / math.sqrt(max(float(p.get("dp_rated", 0.1)), 1e-6))
                 self.paths.append(Path(f"{eid}:chk", "check", jp["in"], jp["out"],
@@ -758,7 +762,7 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None):
     for path, flow in zip(net.paths, q, strict=True):
         eid = path.id.split(":", 1)[0]
         comp = net.elems[eid].comp_id
-        if path.kind == "orifice":
+        if path.j_to == net.atm:
             flows["faucet" if comp == "faucet" else "waste"] += float(flow)
         if path.kind == "ro_perm":
             flows["membrane"] += float(flow)

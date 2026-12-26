@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import ctypes
+from ctypes import wintypes
 import logging
 import multiprocessing
 import os
@@ -11,6 +12,31 @@ import sys
 import tempfile
 
 import uvicorn
+
+
+SERVER_START_TIMEOUT = 15
+EDGE_START_TIMEOUT = 35
+EDGE_HANDOFF_TIMEOUT = 15
+EDGE_CLOSE_GRACE = 1
+POLL_INTERVAL = 0.1
+
+
+class DesktopNavigation:
+    def __init__(self, app):
+        self.app = app
+        self.opened = False
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] != "/" or scope["method"] != "GET":
+            await self.app(scope, receive, send)
+            return
+
+        async def capture(message):
+            await send(message)
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                self.opened = True
+
+        await self.app(scope, receive, capture)
 
 
 def find_edge() -> Path:
@@ -41,18 +67,90 @@ async def open_edge(edge: Path, profile: Path, url: str):
             ctypes.windll.kernel32.SetDllDirectoryW(extract_dir)
 
 
-async def run_desktop(server: uvicorn.Server, listener: socket.socket, edge: Path, profile: Path, url: str):
+def edge_owns_profile(profile: Path) -> bool:
+    # Chromium associates a message-only window with the full user-data directory.
+    # A new Edge process can take it over after the initial launcher returns.
+    find_window = ctypes.windll.user32.FindWindowExW
+    find_window.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+    find_window.restype = wintypes.HWND
+    return bool(find_window(wintypes.HWND(-3), None, None, str(profile)))
+
+
+async def probe_local_service(port: int) -> bool:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        request = (f"GET /api/components HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                   "Connection: close\r\n\r\n")
+        writer.write(request.encode("ascii"))
+        await writer.drain()
+        status_line = await reader.readline()
+        await reader.read()
+        return status_line.split(maxsplit=2)[1:2] == [b"200"]
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def wait_for_service(serving, port: int):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SERVER_START_TIMEOUT
+    while loop.time() < deadline:
+        if serving.done():
+            await serving
+            raise RuntimeError("本地设计服务在启动时已停止。")
+        try:
+            if await asyncio.wait_for(probe_local_service(port), timeout=1):
+                return
+        except (OSError, TimeoutError):
+            pass
+        await asyncio.sleep(POLL_INTERVAL)
+    raise RuntimeError("无法连接本地设计服务，启动已超时。")
+
+
+async def wait_for_profile_close(profile: Path, navigation: DesktopNavigation):
+    loop = asyncio.get_running_loop()
+    grace = EDGE_CLOSE_GRACE if navigation.opened else EDGE_HANDOFF_TIMEOUT
+    deadline = loop.time() + grace
+    while loop.time() < deadline:
+        if edge_owns_profile(profile):
+            deadline = loop.time() + EDGE_CLOSE_GRACE
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+async def run_edge_session(edge: Path, profile: Path, url: str, navigation: DesktopNavigation):
+    loop = asyncio.get_running_loop()
+    for attempt in range(2):
+        browser = await open_edge(edge, profile, url)
+        logging.info("Edge launcher PID %s, attempt %s", browser.pid, attempt + 1)
+        deadline = loop.time() + EDGE_START_TIMEOUT
+        while not navigation.opened and browser.returncode is None:
+            if loop.time() >= deadline:
+                raise RuntimeError("Microsoft Edge 未在规定时间内打开设计界面。")
+            await asyncio.sleep(POLL_INTERVAL)
+        status = await browser.wait()
+        logging.info("Edge launcher PID %s exited with status %s", browser.pid, status)
+        await wait_for_profile_close(profile, navigation)
+        if navigation.opened:
+            return
+        if attempt == 0:
+            logging.warning("Edge exited before the app opened. Retrying with the same local service.")
+    raise RuntimeError(f"Microsoft Edge 未能打开设计界面，最后一次启动的返回代码为 {status}。")
+
+
+async def run_desktop(server: uvicorn.Server, listener: socket.socket, edge: Path, profile: Path, url: str,
+                      navigation: DesktopNavigation):
     serving = asyncio.create_task(server.serve(sockets=[listener]))
     try:
-        while not server.started:
-            if serving.done():
-                await serving
-                raise RuntimeError("无法启动本地设计服务。")
-            await asyncio.sleep(0.025)
-        browser = await open_edge(edge, profile, url)
-        browser_status = await browser.wait()
-        if browser_status:
-            raise RuntimeError(f"Microsoft Edge 启动失败，返回代码 {browser_status}。")
+        await wait_for_service(serving, listener.getsockname()[1])
+        logging.info("Local HTTP service verified at %s", url)
+        browser = asyncio.create_task(run_edge_session(edge, profile, url, navigation))
+        done, _ = await asyncio.wait((serving, browser), return_when=asyncio.FIRST_COMPLETED)
+        if browser not in done:
+            browser.cancel()
+            await asyncio.gather(browser, return_exceptions=True)
+            await serving
+            raise RuntimeError("本地设计服务意外停止。")
+        await browser
     finally:
         server.should_exit = True
         await serving
@@ -81,7 +179,9 @@ def main() -> int:
             listener.bind(("127.0.0.1", args.port))
             port = listener.getsockname()[1]
             url = f"http://127.0.0.1:{port}/"
-            config = uvicorn.Config(app, host="127.0.0.1", port=port, loop="asyncio", http="h11",
+            navigation = DesktopNavigation(app)
+            config = uvicorn.Config(app if args.serve_only else navigation, host="127.0.0.1", port=port,
+                                    loop="asyncio", http="h11",
                                     ws="none", lifespan="off", log_config=None, access_log=False)
             server = uvicorn.Server(config)
             logging.info("RO Designer %s", url)
@@ -92,7 +192,7 @@ def main() -> int:
             else:
                 edge = find_edge()
                 with tempfile.TemporaryDirectory(prefix="edge-", dir=app_data, ignore_cleanup_errors=True) as profile:
-                    asyncio.run(run_desktop(server, listener, edge, Path(profile), url))
+                    asyncio.run(run_desktop(server, listener, edge, Path(profile), url, navigation))
         return 0
     except Exception as exc:
         logging.exception("无法运行 RO Designer")

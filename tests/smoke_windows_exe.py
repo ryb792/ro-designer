@@ -1,6 +1,8 @@
 """Verify that the packaged Windows executable can serve the offline designer."""
 
 import argparse
+import csv
+import io
 import json
 from pathlib import Path
 import re
@@ -11,6 +13,7 @@ import time
 from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZipFile
 
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "backend" / "static"
@@ -62,7 +65,8 @@ def verify_bundle(url):
         if path.is_file() and fetch(url + path.relative_to(STATIC_DIR).as_posix()) != path.read_bytes():
             raise RuntimeError(f"The packaged web asset differs from the build output: {path.name}")
     catalog = json.loads(fetch(url + "api/components"))
-    if not {"ro_mem", "pump", "inline_restrictor"} <= {component["id"] for component in catalog["components"]}:
+    required = {"ro_mem", "pump", "inline_restrictor", "drain_outlet"}
+    if not required <= {component["id"] for component in catalog["components"]}:
         raise RuntimeError("Packaged component library is incomplete.")
 
     graph = {
@@ -121,6 +125,25 @@ def verify_dynamic(url):
     rerun = json.loads(fetch(dynamic_url, {**payload, "graph": reloaded}))
     if result != rerun:
         raise RuntimeError("Packaged dynamic simulation changed after reopening the project.")
+
+    contents = fetch(url + "api/design-export", {
+        "title": "动态资料验收", "files": ["pdf", "simulation"], "sections": ["simulation"],
+        "graph": graph, "logical_graph": graph,
+        "simulation_runs": [{"id": "flush", "name": "离线定时冲洗", "kind": "dynamic", "mode": "schematic",
+                             "graph": graph, "result": result}],
+    })
+    with ZipFile(io.BytesIO(contents)) as archive:
+        files = archive.namelist()
+        if len(files) != 3 or archive.testzip() is not None:
+            raise RuntimeError("Packaged dynamic export is missing selected files.")
+        pdf = next(name for name in files if name.endswith(".pdf"))
+        if not archive.read(pdf).startswith(b"%PDF-"):
+            raise RuntimeError("Packaged dynamic report could not be opened as a PDF.")
+        for suffix, key in (("-动态时序.csv", "samples"), ("-动态事件.csv", "events")):
+            path = next(name for name in files if name.endswith(suffix))
+            rows = list(csv.reader(io.StringIO(archive.read(path).decode("utf-8-sig"))))
+            if len(rows) != len(result[key]) + 1:
+                raise RuntimeError(f"Packaged export did not include all dynamic {key}.")
 
 
 def main():

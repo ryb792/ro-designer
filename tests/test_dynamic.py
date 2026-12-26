@@ -210,6 +210,32 @@ class DynamicAcceptanceTests(unittest.TestCase):
         for key in ("inlet_l", "waste_l", "membrane_l", "tank_l"):
             self.assertAlmostEqual(a[key], b[key], delta=max(0.001, abs(b[key]) * 0.001), msg=key)
 
+    def test_discharge_counts_the_combined_drain_once_with_a_flush_branch(self):
+        graph = {"nodes": [
+            {"id": "feed", "component_id": "inlet", "params": {"p_in": 1, "tds_in": 300}},
+            {"id": "split", "component_id": "tee", "params": {}},
+            {"id": "ratio", "component_id": "ratio_valve", "params": {"q_rated": 1, "dp_rated": 1}},
+            {"id": "flush", "component_id": "flush_kit", "params": {"q_rated": 1, "dp_rated": 1, "open_pct": 100}},
+            {"id": "join", "component_id": "tee", "params": {}},
+            {"id": "outlet", "component_id": "tee", "params": {}},
+            {"id": "drain", "component_id": "drain_outlet", "params": {"q_rated": 1, "dp_rated": 1}},
+            {"id": "ball", "component_id": "ball_valve", "params": {"open": False}},
+            {"id": "tank", "component_id": "tank", "params": {}},
+        ], "edges": [
+            {"from_node": a, "from_port": ap, "to_node": b, "to_port": bp}
+            for a, ap, b, bp in (("feed", "out", "split", "p1"),
+                                  ("split", "p2", "ratio", "in"), ("split", "p3", "flush", "in"),
+                                  ("ratio", "out", "join", "p1"), ("flush", "out", "join", "p2"),
+                                  ("join", "p3", "outlet", "p1"), ("outlet", "p2", "drain", "in"),
+                                  ("outlet", "p3", "ball", "in"), ("ball", "out", "tank", "in"))
+        ]}
+        result = self.completed(request(graph, 6, pressure_bar=1))
+        flows = result["samples"][0]["flows_lmin"]
+        self.assertAlmostEqual(flows["waste"], 0.8 ** 0.5, places=8)
+        self.assertAlmostEqual(flows["flush"], flows["waste"] / 2, places=8)
+        self.assertAlmostEqual(flows["waste"], flows["inlet"], places=8)
+        self.assert_water_balance(result)
+
     def test_t12_inlet_receiving_backflow_does_not_set_flush_tds(self):
         graph = {"nodes": [
             {"id": "feed", "component_id": "inlet", "params": {"p_in": 1, "tds_in": 300}},
