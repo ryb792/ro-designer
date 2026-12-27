@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from dynamic_input import prepare
 from solver import dynamic_hydraulics
 from tank_physics import TankRate, TankState, advance_tank, tank_rate
+from water_quality import Frame, QualityTransport, STEP_S, Transfer
 
 
 TIME_TOL = 1e-7
@@ -32,6 +33,9 @@ class Trial:
     end_rate: TankRate
     error_l: float
     crossing: str | None
+    quality: Transfer | None = None
+    quality_frame: Frame | None = None
+    quality_direction_change: bool = False
 
 
 def next_contact(sense, previous):
@@ -63,7 +67,7 @@ class Simulation:
     def __init__(self, prepared, lib, cancel):
         (self.graph, self.tank_id, self.model, self.state, self.contacts,
          self.duration, self.max_step, self.sample_interval, self.schedule,
-         self.mode, self.fingerprint, self.assumptions) = prepared
+         self.mode, self.fingerprint, self.assumptions, self.quality_settings) = prepared
         self.lib, self.cancel = lib, cancel
         self.nodes = {node["id"]: node for node in self.graph["nodes"]}
         self.initial = self.state
@@ -78,6 +82,7 @@ class Simulation:
         self.snapshot = None
         self.warnings = set()
         self.max_residual = 0.0
+        self.quality = None
 
     def _check_cancel(self):
         if self.cancel and self.cancel():
@@ -100,6 +105,8 @@ class Simulation:
             "flush_source_tds_ppm": snapshot["flush_source_tds_ppm"], "residual_max": snapshot["residual_max"],
             **_state_summary(snapshot, self.contacts),
         }
+        if self.quality is not None:
+            row["quality"] = self.quality.sample(snapshot, self.state)
         if self.samples and self.samples[-1]["time_s"] == self.time and self.samples[-1]["phase"] == phase:
             self.samples[-1] = row
         else:
@@ -112,12 +119,15 @@ class Simulation:
                            tds_tank=left_tds if left_empty else state.tds)
         try:
             drive_contacts = {cid: value if value is not None else True for cid, value in contacts.items()}
-            snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id, warm)
+            transport = self.quality_settings is not None
+            snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id, warm,
+                                          transport=transport)
             if state.volume_l == 0 and not left_empty and snapshot["flows_lmin"]["tank"] <= FLOW_TOL:
                 # The collapsed bladder can absorb water above its precharge pressure,
                 # but it cannot supply the negative flow of this pressure-boundary probe.
                 tank_params["mode"] = "closed"
-                snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id, snapshot["warm_start"])
+                snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id,
+                                              snapshot["warm_start"], transport=transport)
                 port_pressure = snapshot["tank_port_pressure_bar"]
                 if port_pressure is not None and port_pressure > self.model.precharge_bar + PRESSURE_TOL:
                     raise StopSimulation("tank_boundary", "空桶入口压力高于预充表压，但没有可行的充水解", self.tank_id)
@@ -151,6 +161,8 @@ class Simulation:
         else:
             raise StopSimulation("control_oscillation", "切换后的水电耦合状态在 12 轮内没有稳定，已停止积分")
         self.contacts, self.snapshot = contacts, snapshot
+        if self.quality_settings is not None and self.quality is None:
+            self.quality = QualityTransport(self.quality_settings, self.mode, snapshot, self.state, self.graph)
         self._track_snapshot()
         self._control_events(old_snapshot, old_contacts)
         if self.state.volume_l == 0 and snapshot["flows_lmin"]["tank"] > FLOW_TOL:
@@ -207,6 +219,8 @@ class Simulation:
                     self._event("valve_change", cid, "阀门按当前驱动切换", previous, opened)
 
     def _trial(self, seconds):
+        if self.quality is not None:
+            return self._quality_trial(seconds)
         state, current, contacts = self.state, self.snapshot, self.contacts
         rate = tank_rate(state, current["flows_lmin"]["tank"], current["tank_tds_ppm"])
         euler_volume = state.volume_l + seconds * rate.volume_lps
@@ -231,6 +245,36 @@ class Simulation:
         crossing = "contact" if any(next_contact(sense, contacts[cid]) != contacts[cid]
                                     for cid, sense in endpoint["switches"].items()) else None
         return Trial(volume, corrected, endpoint, probe, rate, predicted_rate, error, crossing)
+
+    def _quality_trial(self, seconds):
+        quality, state, current = self.quality, self.state, self.snapshot
+        start = quality.frame(current)
+        predictor = quality.step(quality.cells, state, start, seconds)
+        upper = self.model.max_volume_l
+        predicted = predictor.tank if predictor.tank.volume_l <= upper else TankState.from_tds(upper, predictor.tank.tds)
+        left_empty = predicted.volume_l == 0 and current["flows_lmin"]["tank"] < -FLOW_TOL
+        probe = self._fixed(predicted, self.contacts, current["warm_start"],
+                            left_empty=left_empty, left_tds=state.tds)
+        finish = quality.frame(probe)
+        average = quality.blend(start, finish)
+        result = quality.step(quality.cells, state, average, seconds)
+        volume = result.tank.volume_l
+        error = abs(volume - predictor.tank.volume_l)
+        rate = TankRate(0.0, 0.0)
+        crossing = None
+        endpoint = probe
+        if volume == 0 and state.volume_l > 0 and current["flows_lmin"]["tank"] < -FLOW_TOL:
+            crossing = "empty"
+        elif volume >= upper and current["flows_lmin"]["tank"] > FLOW_TOL:
+            crossing = "limit"
+        else:
+            if result.tank != predicted:
+                endpoint = self._fixed(result.tank, self.contacts, probe["warm_start"])
+            if any(next_contact(sense, self.contacts[cid]) != self.contacts[cid]
+                   for cid, sense in endpoint["switches"].items()):
+                crossing = "contact"
+        return Trial(volume, result.tank, endpoint, probe, rate, rate, error, crossing, result, average,
+                     quality.changes_direction(start, finish))
 
     def _locate(self, seconds, trial):
         low, high = 0.0, seconds
@@ -268,12 +312,18 @@ class Simulation:
         if trial is not None:
             # Integrate every reported stream with the same endpoint weights as
             # the tank. Corrected hydraulics is the next interval's initial state.
-            if crossing == "empty":
+            if trial.quality is not None:
+                self.quality.commit(trial.quality, self.time, seconds, trial.quality_frame, self.state)
+                self.state = trial.quality.tank
+                if any(self.snapshot["pumps"].values()):
+                    self.pump_runtime += seconds
+            elif crossing == "empty":
                 self.state = advance_tank(self.state, seconds, trial.start_rate, trial.end_rate,
                                           empty_tolerance_l=EMPTY_TOL_L)
             else:
                 self.state = trial.state
-            self._accumulate(seconds, trial.quadrature_end, trial.start_rate, trial.end_rate)
+            if trial.quality is None:
+                self._accumulate(seconds, trial.quadrature_end, trial.start_rate, trial.end_rate)
             self.time += seconds
             self.snapshot = trial.endpoint
             self._track_snapshot()
@@ -296,6 +346,17 @@ class Simulation:
             flow = self.snapshot["flows_lmin"]["tank"]
             rate = tank_rate(self.state, flow, self.snapshot["tank_tds_ppm"])
             if abs(flow) <= FLOW_TOL:
+                if self.quality is not None:
+                    frame = self.quality.frame(self.snapshot)
+                    seconds = min(span, self.max_step, STEP_S) if any(
+                        abs(link.flow_lmin) > FLOW_TOL for link in frame.links.values()) else span
+                    result = self.quality.step(self.quality.cells, self.state, frame, seconds)
+                    self.quality.commit(result, self.time, seconds, frame, self.state)
+                    self.state = result.tank
+                    if any(self.snapshot["pumps"].values()):
+                        self.pump_runtime += seconds
+                    self.time += seconds
+                    continue
                 self._accumulate(span, self.snapshot, rate, rate)
                 self.time = end_time
                 return
@@ -303,8 +364,13 @@ class Simulation:
             p_next = max(self.model.precharge_bar, p_now + math.copysign(0.025, flow))
             pressure_step = abs(self.model.volume(p_next) - self.state.volume_l) / abs(rate.volume_lps)
             seconds = min(span, self.max_step, max(pressure_step, 0.01))
+            if self.quality is not None:
+                seconds = min(seconds, STEP_S)
             for _ in range(32):
                 trial = self._trial(seconds)
+                if trial.quality_direction_change and seconds > 0.05:
+                    seconds /= 2
+                    continue
                 if trial.crossing or trial.error_l <= max(1e-6, abs(trial.volume_l - self.state.volume_l) * 0.003):
                     break
                 seconds /= 2
@@ -364,8 +430,16 @@ class Simulation:
         return self._result(status)
 
     def _result(self, status):
+        quality_result = self.quality.summary(self.state) if self.quality is not None else None
         balance = self.integrals["inlet"] - self.integrals["faucet"] - self.integrals["waste"]
         balance -= self.state.volume_l - self.initial.volume_l
+        if quality_result is not None:
+            v = self.quality.volumes
+            self.integrals.update(inlet=v["inlet"] - v["return"], faucet=v["faucet"], waste=v["waste"],
+                                  membrane=v["membrane"], flush=v["flush"],
+                                  tank=self.state.volume_l - self.initial.volume_l)
+            self.salt_in, self.salt_out = self.quality.tank_in, self.quality.tank_out
+            balance = quality_result["water_balance_error_l"]
         salt = (self.initial.salt_mg, self.state.salt_mg, self.salt_in, self.salt_out)
         salt_balance = salt[0] + salt[2] - salt[3] - salt[1] if all(x is not None for x in salt) else None
         if abs(balance) > max(0.001, abs(self.integrals["inlet"]) * 0.001):
@@ -376,7 +450,16 @@ class Simulation:
             self.diagnostics.append({"code": "salt_balance", "message": "桶内盐质量守恒误差超过容差", "time_s": self.time})
             if status == "completed":
                 status = "stopped"
-        return {
+        if quality_result is not None:
+            mass_error = quality_result["solute_balance_error_mg"]
+            initial_mass = quality_result["ledger"]["initial_solute_mg"]
+            incoming_mass = quality_result["ledger"]["inlet_solute_mg"]
+            if mass_error is not None and abs(mass_error) > max(1e-4, (initial_mass + incoming_mass) * 0.001):
+                self.diagnostics.append({"code": "quality_solute_balance", "message": "全网络溶质守恒误差超过容差",
+                                         "time_s": self.time})
+                if status == "completed":
+                    status = "stopped"
+        result = {
             "ok": status == "completed", "status": status, "mode": self.mode,
             "duration_s": self.duration, "elapsed_s": self.time,
             "samples": self.samples, "events": self.events,
@@ -390,6 +473,9 @@ class Simulation:
             "warnings": sorted(self.warnings), "assumptions": self.assumptions,
             "input_fingerprint": self.fingerprint,
         }
+        if quality_result is not None:
+            result["quality"] = quality_result
+        return result
 
 
 def simulate(request, lib, cancel=None):

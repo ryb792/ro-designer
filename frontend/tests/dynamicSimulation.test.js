@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { defaultDynamicConfig, dynamicCsv, dynamicPreset, dynamicRequest, dynamicTargets } from '../src/dynamicSimulation.js'
+import { defaultDynamicConfig, dynamicCsv, dynamicPreset, dynamicRequest, dynamicTargets, qualityScenario } from '../src/dynamicSimulation.js'
 
 const lib = JSON.parse(readFileSync(new URL('../../backend/data/components.json', import.meta.url), 'utf-8'))
 const node = (id, component_id, params = {}) => ({ id, component_id, params })
@@ -70,4 +70,33 @@ test('dynamic exports preserve sample times, discontinuities, unknowns and signe
   assert.match(summary, /"状态","已取消",""/)
   assert.match(summary, /"首次充满","","s"/)
   assert.match(summary, /"方案与设置指纹","abc",""/)
+})
+
+test('quality presets schedule distinct pure water scenarios without changing legacy dynamic input', () => {
+  const targets = dynamicTargets(graph, lib)
+  const config = defaultDynamicConfig(targets)
+  assert.equal(dynamicRequest(config, targets).quality, undefined)
+  config.quality.idle_s = '3600'
+  config.quality.draw_rated_lmin = '0.7'
+  const preflush = dynamicRequest(qualityScenario('preflush', config, targets), targets)
+  assert.equal(preflush.quality.idle_s, 3600)
+  assert.equal(preflush.quality.faucet_id, 'tap')
+  assert.equal(preflush.quality.initial_product_tds_ppm, undefined)
+  assert(preflush.events.some(row => row.time_s === 0 && row.component_id === 'valve' && row.value === true))
+  assert(preflush.events.some(row => row.time_s === 20 && row.component_id === 'tap' && row.value === 100))
+  assert(preflush.events.some(row => row.time_s === 0 && row.parameter === 'q_rated' && row.value === 0.7))
+  const overlap = dynamicRequest(qualityScenario('overlap', config, targets), targets)
+  assert(overlap.events.some(row => row.time_s === 0 && row.component_id === 'tap' && row.value === 100))
+  const explicit = { ...config, quality: { ...config.quality, enabled: true },
+    events: [{ time_s: '0', component_id: 'tap', parameter: 'q_rated', value: '0.8', repeat_interval_s: '' }] }
+  assert.deepEqual(dynamicRequest(explicit, targets).events.map(row => row.value), [0.8])
+})
+
+test('water quality exports keep a zero concentration distinct from an unknown reading', () => {
+  const result = { samples: [{ time_s: 0, quality: { faucet_tds_ppm: null, permeate_tds_ppm: 0, faucet_flow_lmin: 0 } }],
+    quality: { first_cup_l: 0.25, first_cup_complete: false, first_cup_avg_tds_ppm: 0 } }
+  const series = dynamicCsv(result, 'timeseries')
+  assert.match(series, /"取水 TDS \(ppm\)","膜纯水侧 TDS \(ppm\)"/)
+  assert.match(series.trimEnd().split('\r\n')[1], /"","0","","","0","",""$/)
+  assert.match(dynamicCsv(result, 'summary'), /"首杯平均 TDS","0","ppm"/)
 })

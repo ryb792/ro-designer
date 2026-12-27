@@ -23,6 +23,12 @@ TANK_COLUMNS = (
     ("tank_volume_l", "桶储水量 (L)"), ("tank_pressure_bar", "桶表压 (bar)"),
     ("tank_port_pressure_bar", "桶口表压 (bar)"), ("tank_tds_ppm", "桶水 TDS (ppm)"), ("tank_salt_mg", "桶盐量 (mg)"),
 )
+QUALITY_COLUMNS = (
+    ("faucet_tds_ppm", "取水 TDS (ppm)"), ("permeate_tds_ppm", "膜纯水侧 TDS (ppm)"),
+    ("feed_tds_ppm", "膜进水侧 TDS (ppm)"), ("flush_tds_ppm", "冲洗支路 TDS (ppm)"),
+    ("faucet_flow_lmin", "实际取水流量 (L/min)"), ("product_volume_l", "纯水侧滞留水 (L)"),
+    ("flush_flow_lmin", "实际冲洗流量 (L/min)"),
+)
 PHASE_LABELS = {"before": "切换前", "after": "切换后"}
 ACTION_LABELS = {"make_water": "制水", "standby": "待机", "pure_flush": "纯水冲洗", "flushing": "冲洗"}
 
@@ -141,6 +147,7 @@ def _series_rows(samples, labels):
 
     pumps, valves, switches, flush_sources = (ids(key) for key in ("pumps", "valves", "switches", "flush_source_tds_ppm"))
     branches = ids("component_flows_lmin")
+    quality_columns = QUALITY_COLUMNS if any(isinstance(row.get("quality"), dict) for row in samples) else ()
     yield ["时间 (s)", "采样相位", *(label for _, label in TANK_COLUMNS),
            *(f"{label} (L/min)" for _, label in FLOW_COLUMNS),
            *(f"泵 {labels.get(key, key)} (1=运行)" for key in pumps),
@@ -148,7 +155,8 @@ def _series_rows(samples, labels):
            *(label for key in switches for label in
              (f"开关 {labels.get(key, key)} (1=闭合)", f"感压 {labels.get(key, key)} (bar)")),
            *(f"冲洗进水 {labels.get(key, key)} TDS (ppm)" for key in flush_sources),
-           "最大水力求解残差", *(f"流路 {key} (L/min)" for key in branches)]
+           "最大水力求解残差", *(f"流路 {key} (L/min)" for key in branches),
+           *(label for _, label in quality_columns)]
     for row in samples:
         flows = mapping(row.get("flows_lmin"))
         switch = mapping(row.get("switches"))
@@ -160,7 +168,8 @@ def _series_rows(samples, labels):
                *(value for key in switches for value in (_step(mapping(switch.get(key)).get("contact")),
                                                         mapping(switch.get(key)).get("pressure_bar"))),
                *(mapping(row.get("flush_source_tds_ppm")).get(key) for key in flush_sources),
-               row.get("residual_max"), *(mapping(row.get("component_flows_lmin")).get(key) for key in branches)]
+               row.get("residual_max"), *(mapping(row.get("component_flows_lmin")).get(key) for key in branches),
+               *(mapping(row.get("quality")).get(key) for key, _ in quality_columns)]
 
 
 def _event_rows(events, labels):

@@ -647,9 +647,11 @@ def _rated_range_warnings(net, pressures, flows, sources):
 # 单次水力求解（给定驱动状态）
 # ============================================================
 def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
-                     tds_in_default: float = 300.0, *, dynamic=False, warm_start=None):
+                     tds_in_default: float = 300.0, *, dynamic=False, warm_start=None, transport=False):
     """返回 (result, internals)。internals=None 表示求解失败。"""
     net = Network(graph, lib, drive)
+    if transport:
+        net.transport_paths = tuple(net.paths)
     warn = list(net.warnings)
     if net.errors:
         return _err(" ".join(net.errors), warn), None
@@ -930,7 +932,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
 # ============================================================
 # 顶层：水-电耦合控制迭代
 # ============================================================
-def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None):
+def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transport=False):
     """Solve one hydraulic snapshot with contacts held in their supplied positions.
 
     Dynamics owns contact transitions. Holding them here gives its event locator
@@ -944,7 +946,8 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None):
         for load in electrical["loads"]:
             if load["wired"]:
                 drive.setdefault(group_of[load["comp_id"]], {})[load["id"]] = load["powered"]
-    result, raw = _solve_hydraulic(graph, lib, drive, 0.0, dynamic=True, warm_start=warm_start)
+    result, raw = _solve_hydraulic(graph, lib, drive, 0.0, dynamic=True, warm_start=warm_start,
+                                   transport=transport)
     if raw is None:
         raise ValueError(result["error"])
 
@@ -989,12 +992,15 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None):
             if abs(flow) > 1e-9:
                 flush_tds[eid] = tds.get(path.j_from if flow > 0 else path.j_to)
         flow_by_component[path.id] = float(flow)
-    return {"flows_lmin": flows, "component_flows_lmin": flow_by_component, "switches": switches,
+    snapshot = {"flows_lmin": flows, "component_flows_lmin": flow_by_component, "switches": switches,
             "pumps": pumps, "valves": valves, "tank_tds_ppm": tds.get(tank_j),
             "tank_port_pressure_bar": active_pressure.get(tank_j), "flush_source_tds_ppm": flush_tds,
             "residual_max": result["residual_max"], "warnings": result["warnings"],
             "warm_start": ({net.junctions[j].id: value for j, value in active_pressure.items()},
                            {path.id: float(flow) for path, flow in zip(net.paths, q, strict=True)})}
+    if transport:
+        snapshot["_transport"] = net
+    return snapshot
 
 
 def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:

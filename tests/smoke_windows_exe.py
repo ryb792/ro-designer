@@ -146,6 +146,50 @@ def verify_dynamic(url):
                 raise RuntimeError(f"Packaged export did not include all dynamic {key}.")
 
 
+def verify_v130(url):
+    from test_pure_flush import pure_flush_graph
+
+    catalog = json.loads(fetch(url + 'api/component-models'))['models']
+    membrane = next(row for row in catalog if row['id'] == 'dupont-filmtec-bw60-1812-75')
+    if membrane['params']['test_temperature_c'] != 25 or not membrane['builtin']:
+        raise RuntimeError('Packaged manufacturer catalog is incomplete.')
+    graph = pure_flush_graph(冲洗阀开=False)
+    next(node for node in graph['nodes'] if node['id'] == 'n7')['params'].update(membrane['params'])
+    calibration = json.loads(fetch(url + 'api/calibration', {'graph': graph, 'action': 'fit',
+        'measurements': [{'id': 'synthetic', 'tank_capacity_l': 11, 'source': 'Synthetic smoke-test fixture'}]}))
+    if calibration['status'] != 'candidate' or calibration['patches'][0]['params']['capacity_l'] != 11:
+        raise RuntimeError(f'Packaged calibration could not form a candidate: {calibration}')
+    config = {'enabled': True, 'idle_s': 3600, 'initial_product_tds_ppm': 12, 'initial_feed_tds_ppm': 300,
+              'first_cup_l': 0.06, 'faucet_id': 'n14'}
+    request = {'graph': graph, 'duration_s': 24, 'initial_state': {'pressure_bar': 2.5, 'tds_ppm': 12},
+        'quality': config, 'events': [
+            {'time_s': 2, 'component_id': 'n24', 'parameter': 'open', 'value': True},
+            {'time_s': 5, 'component_id': 'n14', 'parameter': 'open_pct', 'value': 100},
+            {'time_s': 16, 'component_id': 'n24', 'parameter': 'open', 'value': False},
+        ]}
+    result = json.loads(fetch(url + 'api/simulate/dynamic', request))
+    if not result['ok']:
+        raise RuntimeError(f'Packaged quality calculation failed: {result["diagnostics"]}')
+    quality = result['quality']
+    if (quality['first_cup_avg_tds_ppm'] is None or quality['flush_l'] <= 0
+            or abs(quality['water_balance_error_l']) > 1e-4 or abs(quality['solute_balance_error_mg']) > 1e-3):
+        raise RuntimeError(f'Packaged quality run failed first-cup or conservation checks: {quality}')
+    run = {'id': 'quality', 'kind': 'dynamic', 'mode': 'schematic', 'name': '首杯水离线验收',
+           'graph': graph, 'config': config, 'result': result}
+    scheme_url = url + 'api/schemes/' + quote('首杯水离线验收')
+    fetch(scheme_url, {'graph': graph, 'simulation_runs': [run]})
+    reloaded = json.loads(fetch(scheme_url))['simulation_runs'][0]
+    if reloaded != run:
+        raise RuntimeError('Packaged quality run was not preserved when reopening.')
+    contents = fetch(url + 'api/design-export', {'title': '首杯水离线验收', 'files': ['pdf', 'simulation'],
+        'sections': ['simulation'], 'graph': graph, 'logical_graph': graph, 'simulation_runs': [reloaded]})
+    with ZipFile(io.BytesIO(contents)) as archive:
+        series = next(name for name in archive.namelist() if name.endswith('-动态时序.csv'))
+        rows = list(csv.DictReader(io.StringIO(archive.read(series).decode('utf-8-sig'))))
+        if len(rows) != len(result['samples']) or not any(row['取水 TDS (ppm)'] for row in rows):
+            raise RuntimeError('Packaged design export is missing water-quality samples.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -162,12 +206,13 @@ def main():
             url = wait_for_server(process, data / "desktop.log")
             verify_bundle(url)
             verify_dynamic(url)
+            verify_v130(url)
         finally:
             if process.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 process.wait(timeout=10)
-    print("Checked Windows x64 offline: bundled frontend, steady and dynamic simulation, saved project and PDF export.")
+    print("Checked Windows x64 offline: frontend, steady and dynamic runs, calibration, models, quality, saved project, PDF and CSV.")
 
 
 if __name__ == "__main__":

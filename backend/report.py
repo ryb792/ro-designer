@@ -639,6 +639,25 @@ class DesignReport:
         rows.extend([*cells[index], *cells[index + 1]] for index in range(0, len(cells), 2))
         story.append(_table(rows, [50, 38.5, 50, 38.5]))
 
+        quality = _mapping(result.get("quality"))
+        if quality:
+            story.extend(_subheading("动态水质预测"))
+            story.append(_para("按当前工况、管路滞留容积和扩散参数计算。TDS 预测不能代替实际饮用水检测。", S_SMALL))
+            metrics = (
+                ("首杯平均 TDS", "first_cup_avg_tds_ppm", "ppm"), ("首杯峰值 TDS", "first_cup_peak_tds_ppm", "ppm"),
+                ("首杯已取水量", "first_cup_collected_l", "L"), ("首杯体积设定", "first_cup_l", "L"),
+                ("达标用时（自取水起）", "time_to_target_s", "s"), ("分析目标 TDS", "target_tds_ppm", "ppm"),
+                ("达目标前累计排水", "drain_to_target_l", "L"), ("达目标前累计取水", "draw_to_target_l", "L"),
+                ("冲洗前膜纯水侧 TDS", "flush_start_tds_ppm", "ppm"), ("冲洗后膜纯水侧 TDS", "flush_end_tds_ppm", "ppm"),
+                ("冲洗前膜进水侧 TDS", "flush_feed_start_tds_ppm", "ppm"), ("冲洗后膜进水侧 TDS", "flush_feed_end_tds_ppm", "ppm"),
+                ("水量守恒误差", "water_balance_error_l", "L"), ("溶质守恒误差", "solute_balance_error_mg", "mg"),
+            )
+            values = [(label, _number(quality.get(key), unit)) for label, key, unit in metrics]
+            story.append(_table([["水质指标", "计算值", "水质指标", "计算值"],
+                                *([*values[i], *values[i + 1]] for i in range(0, len(values), 2))], [50, 38.5, 50, 38.5]))
+            if quality.get("first_cup_complete") is False:
+                story.append(_para("仿真时段内未取满设定的首杯水量。已取水范围内的 TDS 指标供比较。", S_SMALL))
+
         samples = result["samples"]
         if samples:
             snapshot_nodes = _records(_mapping(run.get("graph")).get("nodes"))

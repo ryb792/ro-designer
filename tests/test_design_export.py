@@ -126,6 +126,28 @@ class DesignExportTests(unittest.TestCase):
             self.assertIn(phrase, printed)
         self.assertNotIn("废水比（废 / 纯）", printed)
 
+    def test_quality_run_adds_chart_and_csv_columns_with_unknowns(self):
+        run = dynamic_run()
+        run['result']['quality'] = {'first_cup_complete': False, 'first_cup_collected_l': 0.1,
+                                    'first_cup_l': 0.25, 'first_cup_avg_tds_ppm': 24.75}
+        run['result']['samples'][0]['quality'] = {'faucet_tds_ppm': None, 'feed_tds_ppm': 300}
+        run['result']['samples'][2]['quality'] = {'faucet_tds_ppm': 24.75, 'faucet_flow_lmin': 0.37,
+                                                  'permeate_tds_ppm': 0, 'flush_tds_ppm': 22}
+        payload = {'files': ['pdf', 'simulation'], 'sections': ['simulation'], 'simulation_runs': [run]}
+        with patch.object(report, 'Paragraph', wraps=report.Paragraph) as paragraphs:
+            _, _, data = build_design_export(payload, {}, '水质')
+        with ZipFile(io.BytesIO(data)) as bundle:
+            pdf = next(name for name in bundle.namelist() if name.endswith('.pdf'))
+            csv_name = next(name for name in bundle.namelist() if name.endswith('动态时序.csv'))
+            self.assertTrue(bundle.read(pdf).startswith(b'%PDF-'))
+            rows = list(csv.DictReader(io.StringIO(bundle.read(csv_name).decode('utf-8-sig'))))
+            self.assertEqual(rows[0]['取水 TDS (ppm)'], '')
+            self.assertEqual(rows[2]['取水 TDS (ppm)'], '24.75')
+            self.assertEqual(rows[2]['膜纯水侧 TDS (ppm)'], '0')
+        printed = '\n'.join(call.args[0] for call in paragraphs.call_args_list)
+        self.assertIn('动态水质预测', printed)
+        self.assertIn('仿真时段内未取满', printed)
+
 
 if __name__ == "__main__":
     unittest.main()

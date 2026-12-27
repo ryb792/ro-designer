@@ -56,3 +56,11 @@
 .dynamic-series i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; }
 .dynamic-series b { color: var(--text); font-variant-numeric: tabular-nums; }
 .dynamic-fingerprint { font-size: 10.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.dynamic-quality { display: grid; gap: 7px; min-width: 0; padding: 8px; border: 1px solid #bfd9dc;
+  border-radius: 6px; background: #f4fafb; }
+.dynamic-quality h3 { margin: 0; font-size: 13px; color: #145762; }
+.dynamic-quality-table { overflow: auto; }
+.dynamic-quality-table table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.dynamic-quality-table :is(th, td) { border-bottom: 1px solid #dbe8ed; padding: 5px 4px; text-align: left; }
+.dynamic-quality-table td { font-variant-numeric: tabular-nums; }
+.dynamic-quality-table thead th { max-width: 115px; overflow-wrap: anywhere; }

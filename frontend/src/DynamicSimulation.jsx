@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   asStep, defaultDynamicConfig, dynamicCsv, dynamicModeLabel, dynamicPreset, dynamicRequest, dynamicTargets,
   EVENT_LABELS, eventStateText, FLOW_COLUMNS, newDynamicEvent, PHASE_LABELS, STATUS_LABELS, TOTAL_COLUMNS,
+  QUALITY_NUMERIC_SETTINGS, QUALITY_TOTAL_COLUMNS, qualityFlushTarget, qualityScenario,
 } from './dynamicSimulation.js'
 import './dynamicSimulation.css'
 
@@ -189,6 +190,20 @@ function Timeline({ samples, events, labels, onLocate }) {
     })) },
     { label: 'TDS', unit: 'ppm', series: [{ label: '桶内水', color: '#087f8c', value: row => row.tank_tds_ppm }, ...flushes] },
   ]
+  if (samples.some(row => row.quality)) charts.push(
+    { label: '取水与冲洗水质', unit: 'ppm', series: [
+      { label: '龙头出水', color: '#8053a5', value: row => row.quality?.faucet_tds_ppm },
+      { label: '膜纯水侧', color: '#087f8c', value: row => row.quality?.permeate_tds_ppm },
+      { label: '冲洗支路', color: '#89681d', value: row => row.quality?.flush_tds_ppm },
+    ] },
+    { label: '膜进水侧水质', unit: 'ppm', series: [
+      { label: '膜进水侧', color: '#3559a6', value: row => row.quality?.feed_tds_ppm },
+    ] },
+    { label: '实际取水与冲洗流量', unit: 'L/min', series: [
+      { label: '水质观测龙头', color: '#8053a5', value: row => row.quality?.faucet_flow_lmin },
+      { label: '冲洗支路', color: '#89681d', value: row => row.quality?.flush_flow_lmin },
+    ] },
+  )
 
   return <div className="dynamic-timeline" data-testid="dynamic-timeline" data-sample-count={samples.length}>
     <div className="dynamic-time-control">
@@ -239,19 +254,54 @@ function download(result, type, labels) {
   const url = URL.createObjectURL(new Blob([dynamicCsv(result, type, labels)], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = `压力桶动态仿真-${files[type]}.csv`
+  link.download = `${result.quality ? '动态水质仿真' : '压力桶动态仿真'}-${files[type]}.csv`
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function formatTotal(key, value, unit) {
-  if (value == null) return key === 'first_full_s' || key === 'recovery_s' ? '时限内未达到' : '未知'
+  if (value == null) return ['first_full_s', 'recovery_s', 'time_to_target_s'].includes(key) ? '时限内未达到' : '未知'
   const precision = key.endsWith('error_l') || key.endsWith('error_mg') || key.endsWith('residual')
   const number = precision && value !== 0 ? value.toExponential(2) : format(value, unit === 's' ? 1 : 3)
   return unit ? `${number} ${unit}` : number
 }
 
-function DynamicResult({ result, mode, labels, onLocate, settingsChanged }) {
+function QualityResult({ quality, comparisonRuns, currentRunId }) {
+  const candidates = comparisonRuns.filter(run => run.id !== currentRunId && run.result?.quality)
+  const [comparisonId, setComparisonId] = useState('')
+  const comparison = candidates.find(run => run.id === comparisonId)
+  const comparedQuality = comparison?.result.quality
+  const overview = QUALITY_TOTAL_COLUMNS.filter(([key]) => !key.includes('balance_error'))
+  return <section className="dynamic-quality" aria-label="动态水质结果">
+    <h3>动态水质预测</h3>
+    <p className="dynamic-context">TDS 来自模型。达目标用时从首次实际取水开始计，目标设为 {format(quality.target_tds_ppm)} ppm。</p>
+    <p className="dynamic-context">首杯已取 {format(quality.first_cup_collected_l)} / {format(quality.first_cup_l)} L
+      {quality.first_cup_complete ? ' · 已取满' : ' · 未取满'}</p>
+    {candidates.length > 0 && <label className="dynamic-field">对比历史水质结果
+      <select aria-label="对比历史水质结果" value={comparison?.id || ''} onChange={event => setComparisonId(event.target.value)}>
+        <option value="">选择一条已有结果</option>
+        {candidates.map(run => <option key={run.id} value={run.id}>{run.name}</option>)}
+      </select>
+    </label>}
+    {comparedQuality ? <div className="dynamic-quality-table"><table>
+      <thead><tr><th>指标</th><th>当前</th><th>{comparison.name}</th></tr></thead>
+      <tbody>{overview.map(([key, label, unit]) => <tr key={key}>
+        <th scope="row">{label}</th><td>{formatTotal(key, quality[key], unit)}</td>
+        <td>{formatTotal(key, comparedQuality[key], unit)}</td>
+      </tr>)}</tbody>
+    </table></div> : <dl className="dynamic-totals">{overview.map(([key, label, unit]) => <div key={key}>
+      <dt>{label}</dt><dd>{formatTotal(key, quality[key], unit)}</dd>
+    </div>)}</dl>}
+    <details className="dynamic-details"><summary>水质守恒检查</summary>
+      <dl>{QUALITY_TOTAL_COLUMNS.filter(([key]) => key.includes('balance_error')).map(([key, label, unit]) => <div key={key}>
+        <dt>{label}</dt><dd>{formatTotal(key, quality[key], unit)}</dd>
+      </div>)}</dl>
+      {quality.solute_balance_error_mg == null && <p className="dynamic-context">部分流体初始浓度或水源浓度未知。</p>}
+    </details>
+  </section>
+}
+
+function DynamicResult({ result, mode, labels, onLocate, settingsChanged, comparisonRuns, currentRunId }) {
   const completed = result.status === 'completed'
   const hasSamples = result.samples?.length > 0
   return <section className="dynamic-result" data-testid="dynamic-result" data-status={result.status}>
@@ -266,6 +316,7 @@ function DynamicResult({ result, mode, labels, onLocate, settingsChanged }) {
       {timeLabel(item.time_s)} · {item.message}
     </p>)}
     {hasSamples && <>
+      {result.quality && <QualityResult quality={result.quality} comparisonRuns={comparisonRuns} currentRunId={currentRunId} />}
       <dl className="dynamic-totals">
         {TOTAL_COLUMNS.slice(0, 11).map(([key, label, unit]) => <div key={key}>
           <dt>{label}</dt><dd>{formatTotal(key, result.totals[key], unit)}</dd>
@@ -290,7 +341,53 @@ function DynamicResult({ result, mode, labels, onLocate, settingsChanged }) {
   </section>
 }
 
-export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, busy, result, resultGraph, resultConfig, onLocate }) {
+function QualitySettings({ config, targets, mode, onChange }) {
+  const quality = config.quality
+  const setQuality = (key, value) => onChange({ ...config, quality: { ...quality, [key]: value } })
+  const flush = qualityFlushTarget(targets)
+  const setting = (key, label, unit) => <NumberField key={key} label={`${label} (${unit})`} value={quality[key]}
+    min={['product_volume_l', 'feed_volume_l', 'first_cup_l'].includes(key) ? 0.000001 : 0}
+    placeholder={key === 'initial_product_tds_ppm' ? '估计 12' : key === 'initial_feed_tds_ppm' ? '用进水参数估计' : undefined}
+    onChange={value => setQuality(key, value)} />
+  return <section className="dynamic-quality" aria-label="动态水质设置">
+    <label className="cad-option"><input type="checkbox" checked={quality.enabled}
+      onChange={event => setQuality('enabled', event.target.checked)} />启用动态水质</label>
+    {quality.enabled && <>
+      <div className="dynamic-presets" aria-label="水质工况预设">
+        <button type="button" disabled={!targets.faucets.length} onClick={() => onChange(qualityScenario('draw', config, targets))}>直接取水</button>
+        <button type="button" disabled={!flush || !targets.faucets.length} onClick={() => onChange(qualityScenario('preflush', config, targets))}>先冲洗后取水</button>
+        <button type="button" disabled={!flush || !targets.faucets.length} onClick={() => onChange(qualityScenario('overlap', config, targets))}>同时冲洗与取水</button>
+      </div>
+      {flush?.node.kind === 'flush_kit' && <p className="dynamic-context">此方案使用浓水侧旁通冲洗。纯水置换需要连接纯水冲洗阀。</p>}
+      <div className="dynamic-fields">
+        {QUALITY_NUMERIC_SETTINGS.slice(0, 3).map(([key, label, unit]) => setting(key, label, unit))}
+        <label className="dynamic-field">水质观测龙头<select aria-label="水质观测龙头" value={quality.faucet_id}
+          onChange={event => setQuality('faucet_id', event.target.value)}>
+          <option value="">全部龙头（按出水量）</option>
+          {targets.faucets.map(tap => <option key={tap.id} value={tap.id}>{tap.label}</option>)}
+        </select></label>
+        {quality.faucet_id && <NumberField label="龙头标定流量 (L/min)" value={quality.draw_rated_lmin} min={0.001} max={60}
+          placeholder="使用元件值" onChange={value => setQuality('draw_rated_lmin', value)} />}
+      </div>
+      <p className="dynamic-context">实际取水流量由压力、阻力和龙头开度计算。冲洗与取水时间可在「工况事件」调整。</p>
+      <details className="dynamic-details">
+        <summary>初始状态、滞留容积与扩散参数</summary>
+        <label className="dynamic-field">管路初始状态<select aria-label="管路初始状态" value={quality.initial_fill}
+          onChange={event => setQuality('initial_fill', event.target.value)}>
+          <option value="full">满管</option><option value="empty">空管</option>
+        </select></label>
+        <div className="dynamic-fields">
+          {QUALITY_NUMERIC_SETTINGS.slice(3).filter(([key]) => mode !== 'assembly' || key !== 'schematic_pipe_volume_l')
+            .map(([key, label, unit]) => setting(key, label, unit))}
+        </div>
+        <p className="dynamic-context">未实测的膜壳容积、初始浓度和停机扩散系数按界面参考值估计。</p>
+      </details>
+    </>}
+  </section>
+}
+
+export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, busy, result, resultGraph, resultConfig,
+  comparisonRuns = [], currentRunId, onLocate }) {
   const targets = useMemo(() => dynamicTargets(graph, lib), [graph, lib])
   const original = useMemo(() => defaultDynamicConfig(targets), [targets])
   const referenceKey = JSON.stringify(original)
@@ -362,6 +459,7 @@ export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, b
             <NumberField label="采样间隔 (s)" value={config.sampleInterval} min={0.01} placeholder="自动" onChange={value => set('sampleInterval', value)} />
           </div>
         </details>
+        <QualitySettings config={config} targets={targets} mode={mode} onChange={setConfig} />
         <EventEditor events={config.events} targets={targets.timerTargets} duration={config.duration} setEvents={rows => set('events', rows)} />
       </fieldset>
       <div className="dynamic-run-actions">
@@ -370,6 +468,7 @@ export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, b
       </div>
     </form>
     {result && <DynamicResult result={result} mode={mode} labels={labels} onLocate={onLocate}
+      comparisonRuns={comparisonRuns} currentRunId={currentRunId}
       settingsChanged={resultConfig ? JSON.stringify(resultConfig) !== request : lastRun != null && lastRun !== request} />}
   </div>
 }

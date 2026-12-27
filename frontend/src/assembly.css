@@ -14,6 +14,7 @@
   background: #16304b; color: #f2f8ff; font-weight: 750; font-size: 13px; letter-spacing: .05em;
 }
 .cad-brand h1 { font-size: 16px; letter-spacing: .03em; }
+.cad-brand h1 small { color: #65768b; font-size: 10px; letter-spacing: 0; white-space: nowrap; }
 .cad-project-actions { display: flex; align-items: center; gap: 6px; }
 .cad-project-actions button { white-space: nowrap; }
 .cad-project-actions select { width: 120px; }

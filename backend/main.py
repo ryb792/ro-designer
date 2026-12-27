@@ -35,7 +35,7 @@ WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
 LIB = json.loads((DATA_DIR / "components.json").read_text(encoding="utf-8"))
 MODELS = ModelCatalog(DATA_DIR / "component_models.json", SCHEMES_DIR.parent / "user_component_models.json", LIB)
 
-app = FastAPI(title="净水器设计器 API", version="1.0")
+app = FastAPI(title="净水器设计器 API", version="1.3.0")
 
 
 class GraphModel(BaseModel):

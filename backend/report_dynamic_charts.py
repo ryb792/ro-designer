@@ -26,6 +26,10 @@ def _flow(key):
     return lambda row: mapping(row.get("flows_lmin")).get(key)
 
 
+def _quality(key):
+    return lambda row: mapping(row.get("quality")).get(key)
+
+
 def _active(row, field, keys=None):
     values = mapping(row.get(field))
     states = [value for key, value in values.items() if keys is None or key in keys]
@@ -131,6 +135,13 @@ def dynamic_chart_rows(samples, width, font, flush_valves):
     panel_width = (width - gap) / 2
     end = samples[-1]["time_s"]
     panels = _chart_panels(flush_valves)
+    if any(isinstance(sample.get("quality"), dict) for sample in samples):
+        panels += (
+            ("水质预测 (ppm)", (("取水 TDS", VIOLET, _quality("faucet_tds_ppm")),
+                              ("膜纯水侧", TEAL, _quality("permeate_tds_ppm")),
+                              ("冲洗支路", OCHRE, _quality("flush_tds_ppm"))), "range"),
+            ("膜进水侧水质 (ppm)", (("膜进水侧", BLUE, _quality("feed_tds_ppm")),), "range"),
+        )
     for index in range(0, len(panels), 2):
         row = Drawing(width, 119)
         _panel(row, 0, panel_width, panels[index], samples, end, font)

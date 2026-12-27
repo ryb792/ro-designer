@@ -745,7 +745,7 @@ export default function App() {
 
   return <main className="app cad-app">
     <header className="topbar cad-topbar">
-      <div className="cad-brand"><span aria-hidden="true">RO</span><h1>净水器设计器</h1></div>
+      <div className="cad-brand"><span aria-hidden="true">RO</span><h1>净水器设计器 <small>v{__APP_VERSION__}</small></h1></div>
       <div className="cad-project-actions">
         <button type="button" onClick={() => newProject(empty)}>新建</button>
         <select aria-label="打开方案" value="" onChange={event => {
@@ -869,7 +869,7 @@ export default function App() {
             <DynamicSimulation graph={analysisGraph} lib={lib} mode={dynamicMode} busy={dynamicBusy}
               onRun={runDynamic} onCancel={stopDynamic} result={selectedDynamic?.result ?? dynamicRun?.data}
               resultGraph={selectedDynamic?.graph ?? dynamicRun?.input} resultConfig={selectedDynamic?.config}
-              onLocate={locateComponent} />
+              comparisonRuns={simulationRuns} currentRunId={selectedDynamic?.id} onLocate={locateComponent} />
           </div>
         </div>
       </aside>

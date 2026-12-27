@@ -11,7 +11,7 @@ from tank_physics import LITERS_PER_US_GALLON, TankModel, TankState
 
 SWITCH_TYPES = {"high_switch", "low_switch"}
 EVENT_PARAMETERS = {
-    "faucet": {"open_pct"},
+    "faucet": {"open_pct", "q_rated"},
     "inlet": {"p_in", "tds_in"},
     "flush_valve_2way": {"open"},
     "flush_kit": {"open_pct"},
@@ -223,6 +223,8 @@ def _initial_contacts(nodes, initial, components):
 def _event_value(parameter, value, component):
     if parameter == "open_pct":
         return _number(value, "事件开度", 0, 100)
+    if parameter == "q_rated":
+        return _number(value, "龙头事件标定流量（L/min）", 0.001, 60)
     if parameter == "p_in":
         return _number(value, "事件进水压力", 0)
     if parameter == "tds_in":
@@ -271,6 +273,41 @@ def _prepare_schedule(events, duration, nodes, components):
             for (time, node, parameter), value in sorted(schedule.items())]
 
 
+def _quality_options(raw, nodes):
+    if raw is None:
+        return None
+    settings = _mapping(raw, "动态水质设置")
+    enabled = settings.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("水质仿真的启用状态须为布尔值")
+    if not enabled:
+        return None
+    fill = settings.get("initial_fill", "full")
+    if fill not in ("full", "empty"):
+        raise ValueError("管路初始状态须为空管或满管")
+    faucet_id = settings.get("faucet_id")
+    faucet_ids = {node_id for node_id, node in nodes.items() if node["component_id"] == "faucet"}
+    if faucet_id is not None and _identifier(faucet_id, "水质观测龙头 ID") not in faucet_ids:
+        raise ValueError("水质观测龙头须存在于当前方案")
+    options = {"enabled": True, "initial_fill": fill, "faucet_id": faucet_id}
+    for key, label, default, lower, upper in (
+        ("idle_s", "预先停机时间（秒）", 0, 0, 30 * MAX_DURATION_S),
+        ("feed_volume_l", "膜进水侧滞留容积（L）", 0.08, 0.000001, 20),
+        ("product_volume_l", "膜纯水侧滞留容积（L）", 0.018, 0.000001, 20),
+        ("schematic_pipe_volume_l", "原理图纯水支路估算容积（L）", 0.025, 0, 100),
+        ("diffusion_lps", "停机扩散系数（L/s）", 0.00002, 0, 1),
+        ("first_cup_l", "首杯水体积（L）", 0.25, 0.0001, 20),
+        ("target_tds_ppm", "水质分析目标 TDS（ppm）", 50, 0, 100000),
+    ):
+        options[key] = _number(settings.get(key, default), label, lower, upper)
+    for key, label in (("initial_product_tds_ppm", "初始纯水侧 TDS"),
+                       ("initial_feed_tds_ppm", "初始进水侧 TDS")):
+        if key in settings:
+            value = settings[key]
+            options[key] = None if value is None else _number(value, f"{label}（ppm）", 0, 100000)
+    return options
+
+
 def prepare(request, lib):
     """Return an independent graph snapshot, tank/control state and event schedule."""
     request = _mapping(request, "动态仿真请求")
@@ -299,7 +336,15 @@ def prepare(request, lib):
                                                _defaults(components["tank"]))
     contacts = _initial_contacts(nodes, initial, components)
     schedule = _prepare_schedule(request.get("events", []), duration, nodes, components)
-    assumptions.append("采用逐时稳态求解。膜壳滞留、水锤和设备实测校准不在此模型范围内。")
+    quality = _quality_options(request.get("quality"), nodes)
+    if quality is None:
+        assumptions.append("采用逐时稳态求解。膜壳滞留、水锤和设备实测校准不在此模型范围内。")
+    else:
+        assumptions.extend([
+            "水质为仿真估计。膜两侧按混合容积计算，停机期间用等效扩散系数估算浓度回升。",
+            "开机后用每个水力时间段的实际流向计算输运。空管蓄水采用准稳态近似，未模拟空气压力或水锤。",
+            "TDS 是溶解性固体的单一浓度指标。仿真不代替现场水质检测或压力容器认证。",
+        ])
     if (any(node["component_id"] == "inlet" and node["params"]["tds_in"] is None for node in nodes.values())
             or any(event["parameter"] == "tds_in" and event["value"] is None for event in schedule)):
         assumptions.append("存在进水 TDS 未知工况。膜通量的渗透压估算只使用已知水源，浓度均未知时省略渗透压项。")
@@ -308,4 +353,4 @@ def prepare(request, lib):
     else:
         assumptions.append("三维装配结果使用布管的实际长度、内径和端点高差。")
     return (graph, tank_id, model, state, contacts, duration, max_step, interval,
-            schedule, mode, fingerprint, assumptions)
+            schedule, mode, fingerprint, assumptions, quality)
