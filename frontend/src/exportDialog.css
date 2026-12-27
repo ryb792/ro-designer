@@ -11,6 +11,8 @@
 .export-dialog::backdrop { background: #14283b58; }
 .workbench-dialog { width: min(1040px, calc(100vw - 36px)); overflow: hidden; }
 .workbench-dialog-body { max-height: calc(100vh - 100px); overflow: auto; padding: 12px 20px 18px; }
+.workbench-target { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; font-weight: 600; }
+.workbench-target select { max-width: 100%; }
 .export-dialog form { display: flex; min-height: 0; flex-direction: column; max-height: calc(100vh - 38px); }
 .export-header, .export-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 20px; }
 .export-header { border-bottom: 1px solid #dbe3ec; background: #f7fafc; }

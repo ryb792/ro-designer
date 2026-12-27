@@ -70,9 +70,13 @@ function NumericParam({ def, value, onChange }) {
 }
 
 export function ParameterFields({ compDef, params, onChange }) {
-  return compDef.params.map(def => <Field key={def.key} def={def}
-    value={params[def.key] === '' ? def.default : params[def.key] ?? def.default}
-    onChange={value => onChange(def.key, value)} />)
+  const profile = params.model_ref
+  return <>
+    {profile?.model && <p className="cad-muted">已选型号 {profile.manufacturer} {profile.model} · {profile.version}</p>}
+    {compDef.params.map(def => <Field key={def.key} def={def}
+      value={params[def.key] === '' ? def.default : params[def.key] ?? def.default}
+      onChange={value => onChange(def.key, value)} />)}
+  </>
 }
 
 export default function Inspector({ compDef, params, onChange, onDelete, onDuplicate }) {

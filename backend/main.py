@@ -18,6 +18,7 @@ sys.path.insert(0, str(BASE))
 
 import solver  # noqa: E402
 import dynamics  # noqa: E402
+from model_catalog import ModelCatalog  # noqa: E402
 
 DATA_DIR = BASE / "data"
 SCHEMES_DIR = Path(os.environ.get("RO_DESIGNER_SCHEMES_DIR") or DATA_DIR / "schemes")
@@ -32,6 +33,7 @@ WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
 }
 
 LIB = json.loads((DATA_DIR / "components.json").read_text(encoding="utf-8"))
+MODELS = ModelCatalog(DATA_DIR / "component_models.json", SCHEMES_DIR.parent / "user_component_models.json", LIB)
 
 app = FastAPI(title="净水器设计器 API", version="1.0")
 
@@ -44,6 +46,34 @@ class GraphModel(BaseModel):
 @app.get("/api/components")
 def get_components():
     return LIB
+
+
+@app.get("/api/component-models")
+def get_component_models():
+    try:
+        return MODELS.list()
+    except (OSError, ValueError) as error:
+        raise HTTPException(500, f"无法读取本机元件库：{error}") from error
+
+
+@app.put("/api/component-models")
+def save_component_models(payload: dict):
+    try:
+        return MODELS.upsert(payload.get("models"))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except OSError as error:
+        raise HTTPException(500, "无法保存本机元件库，请检查数据目录权限") from error
+
+
+@app.delete("/api/component-models/{identifier}")
+def delete_component_model(identifier: str):
+    try:
+        return MODELS.delete(identifier)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except OSError as error:
+        raise HTTPException(500, "无法保存本机元件库，请检查数据目录权限") from error
 
 
 @app.post("/api/simulate")

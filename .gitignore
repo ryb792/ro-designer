@@ -10,6 +10,7 @@ frontend/node_modules/
 
 # 用户方案数据（个人设计，不入库；目录结构通过 backend/data/schemes/.gitkeep 保留）
 backend/data/schemes/*.json
+backend/data/user_component_models.json
 
 # 测试产物
 tests/*.pdf

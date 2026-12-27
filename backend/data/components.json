@@ -74,6 +74,15 @@
           "min": 20,
           "max": 1500,
           "desc": "用 TDS 笔实测填入"
+        },
+        {
+          "key": "temperature_c",
+          "label": "进水温度",
+          "unit": "°C",
+          "default": null,
+          "min": 0,
+          "max": 100,
+          "desc": "选填。使用有来源的膜温度修正时，请填写实测进水温度。"
         }
       ],
       "bom": {
@@ -159,14 +168,14 @@
           "unit": "L/min",
           "default": 2.5,
           "min": 0.5,
-          "max": 8
+          "max": 60
         },
         {
           "key": "dp_rated",
           "label": "标定压降（新芯）",
           "unit": "bar",
           "default": 0.15,
-          "min": 0.02,
+          "min": 0.001,
           "max": 0.8,
           "desc": "新滤芯在标定流量下的压降"
         },
@@ -1151,6 +1160,15 @@
           "default": 0.5,
           "min": 0.05,
           "max": 20
+        },
+        {
+          "key": "inner_diameter_mm",
+          "label": "实际内径",
+          "unit": "mm",
+          "default": null,
+          "min": 0.1,
+          "max": 50,
+          "desc": "选填。按管材规格或实测填写。留空采用对应口径的参考内径。"
         },
         {
           "key": "size",

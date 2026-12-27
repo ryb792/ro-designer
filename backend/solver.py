@@ -21,6 +21,8 @@ from collections import deque
 import numpy as np
 from scipy.optimize import root, least_squares
 
+from hydraulic_models import PerformanceCurve, filmtec_osmotic_bar, filmtec_temperature_factor, number
+
 # ---------- 物性常数（常温常压水，方案 2.0：当常数） ----------
 RHO = 1000.0        # kg/m^3
 MU = 1.002e-3      # Pa·s（20°C）
@@ -267,6 +269,41 @@ class Network:
         junction.is_boundary = True
         junction.p_fixed = pressure
 
+    def _curve(self, element, key):
+        points = element.params.get(key)
+        if points is None:
+            return None
+        try:
+            return PerformanceCurve.read(points, pump=key == 'pump_curve')
+        except ValueError as error:
+            self.warnings.append(f'{element.name}（{element.id}）：{error}。沿用通用简化模型。')
+            return None
+
+    def _filmtec(self, element):
+        params = element.params
+        if params.get('temperature_model') is None:
+            return None
+        if params['temperature_model'] != 'filmtec':
+            self.warnings.append(f'{element.name}（{element.id}）：温度修正模型未知，沿用通用简化模型。')
+            return None
+        temperature = params.get('test_temperature_c')
+        recovery = params.get('test_recovery_pct')
+        test_tds = params.get('test_tds_ppm')
+        rejection = params.get('rejection')
+        pressure = params.get('p_test')
+        if not (number(temperature) and 0 <= temperature <= 100 and number(recovery) and 0 <= recovery < 100 and
+                number(test_tds) and test_tds >= 0 and number(rejection) and 0 <= rejection <= 100 and
+                number(pressure) and pressure > 0 and number(params.get('gpd')) and params['gpd'] > 0):
+            self.warnings.append(f'{element.name}（{element.id}）：额定温度、回收率或膜额定测试参数不足，沿用通用简化模型。')
+            return None
+        # Product ratings normally specify feed pressure against atmospheric permeate outlet.
+        # The existing membrane_dp is a channel coefficient, not a rated test pressure loss.
+        net_test_pressure = pressure - filmtec_osmotic_bar(test_tds, temperature, rejection / 100, recovery / 100)
+        if net_test_pressure <= 0:
+            self.warnings.append(f'{element.name}（{element.id}）：额定净驱动压力须大于零，沿用通用简化模型。')
+            return None
+        return {'temperature': temperature, 'net_test_pressure': net_test_pressure}
+
     def _build(self, graph: dict, drive: dict):
         comp_defs = {c["id"]: c for c in self.lib["components"]}
 
@@ -323,10 +360,15 @@ class Network:
             else:
                 self.warnings.append(f"水路连线端点悬空：{a[0]}:{a[1]} ↔ {b[0]}:{b[1]}，忽略该线")
 
-        # 4) merge 模型元件：自身所有水路 port 同压合并
+        # 4) Legacy ideal fittings merge nodes. Measured fittings retain separate ports.
+        fitting_curves = {}
         for eid, e in self.elems.items():
             if e.model == "merge":
-                self._merge([self._pid(eid, p) for p in e.junc_of_port.keys()])
+                curve = self._curve(e, 'loss_curve')
+                if curve is not None and len(e.junc_of_port) >= 2:
+                    fitting_curves[eid] = curve
+                else:
+                    self._merge([self._pid(eid, p) for p in e.junc_of_port.keys()])
 
         # 4.5) 统一重映射：合并后 junc_of_port 指向代表元 junction
         for eid, e in self.elems.items():
@@ -351,32 +393,60 @@ class Network:
                     self._pressure_boundary(j, float(e.params.get("p_now", 2.2)))
 
         # 7) 流量路径
+        fallbacks = set()
         for eid, e in self.elems.items():
             p = e.params
             jp = e.junc_of_port
-            if e.model in ("source_p", "electrical", "tank", "merge"):
+            if e.model == 'merge':
+                curve = fitting_curves.get(eid)
+                if curve is None:
+                    if len(jp) > 1:
+                        fallbacks.add('接头理想汇流')
+                elif len(jp) == 2:
+                    inlet, outlet = jp.values()
+                    self.paths.append(Path(f'{eid}:fitting', 'kq2', inlet, outlet, {'curve': curve, 'scale': 1.0}))
+                else:
+                    center = self._junc(self._pid(eid, '_center'))
+                    for port, junction in jp.items():
+                        self.paths.append(Path(f'{eid}:fitting_{port}', 'kq2', junction, center,
+                                               {'curve': curve, 'scale': 0.5}))
+                    self.warnings.append(f'{e.name}（{eid}）：多端口曲线按各端口分担等效压降，分支阻力为估计。')
+                continue
+            if e.model in ("source_p", "electrical", "tank"):
+                if e.model == 'tank' and p.get('capacity_l') is None:
+                    fallbacks.add('压力桶标称容积换算')
                 continue
             if e.model == "kq2":
                 if "open" in p and not p["open"]:
                     continue  # 阀关死
                 k = (float(p.get("dp_rated", 0.1)) / max(float(p.get("q_rated", 1.0)), 1e-6) ** 2)
-                k *= (1.0 + 9.0 * float(p.get("clog", 0) or 0.0))
-                self.paths.append(Path(f"{eid}:main", "kq2", jp["in"], jp["out"], {"k": k}))
+                scale = 1.0 + 9.0 * float(p.get('clog', 0) or 0.0)
+                curve = self._curve(e, 'loss_curve')
+                if curve is None:
+                    fallbacks.add('滤芯/阀件额定点平方阻力')
+                    if isinstance(p.get('model_ref'), dict):
+                        self.warnings.append(f'{e.name}（{eid}）：流阻按额定流量与压降的单个标定点估算，其他流量的压降待实测。')
+                self.paths.append(Path(f"{eid}:main", "kq2", jp["in"], jp["out"],
+                                       {'k': k * scale, 'curve': curve, 'scale': scale}))
             elif e.model == "orifice":
                 c = float(p.get("q_rated", 1.0)) / math.sqrt(max(float(p.get("dp_rated", 1.0)), 1e-6))
                 c *= (float(p.get("open_pct", 100)) / 100.0)
                 if c <= 1e-9:
                     continue
                 inlet, outlet = jp["in"], jp.get("out")
+                curve = self._curve(e, 'loss_curve')
+                scale = float(p.get('open_pct', 100)) / 100
+                curve_params = {'curve': curve, 'scale': 1.0, 'flow_scale': scale}
                 if outlet is not None and len(self.junctions[outlet].members) > 1:
-                    self.paths.append(Path(f"{eid}:out", "kq2", inlet, outlet, {"k": 1 / c ** 2}))
+                    self.paths.append(Path(f"{eid}:out", "kq2", inlet, outlet, {"k": 1 / c ** 2, **curve_params}))
                 else:
                     # Legacy drawings terminate waste and flush valves at atmosphere.
-                    self.paths.append(Path(f"{eid}:atm", "orifice", inlet, self.atm, {"c": c}))
+                    self.paths.append(Path(f"{eid}:atm", "orifice", inlet, self.atm, {"c": c, **curve_params}))
             elif e.model == "check":
                 c = float(p.get("q_rated", 1.0)) / math.sqrt(max(float(p.get("dp_rated", 0.1)), 1e-6))
                 self.paths.append(Path(f"{eid}:chk", "check", jp["in"], jp["out"],
-                                       {"c": c, "crack": float(p.get("crack_p", 0.05))}))
+                                       {"c": c, "crack": float(p.get("crack_p", 0.05)),
+                                        'curve': self._curve(e, 'loss_curve'), 'scale': 1.0}))
             elif e.model == "pipe":
                 diameter_mm = p.get("inner_diameter_mm")
                 d = (PIPE_ID_M.get(p.get("size", "2分"), 0.0043) if diameter_mm is None
@@ -387,8 +457,26 @@ class Network:
                 elevation_mm = float(p.get("elevation_change_mm", 0))
                 if not math.isfinite(length) or length < 0 or not math.isfinite(elevation_mm):
                     raise ValueError(f"管路 {eid} 的长度与高差必须为有效数值")
+                curve = self._curve(e, 'loss_curve')
+                reference = p.get('loss_reference_length_m')
+                roughness = p.get('roughness_mm')
+                minor_loss = p.get('minor_loss_k')
+                if ((roughness is not None and (not number(roughness) or roughness < 0 or roughness >= d * 1000)) or
+                        (minor_loss is not None and (not number(minor_loss) or minor_loss < 0))):
+                    self.warnings.append(f'{e.name}（{eid}）：管壁粗糙度或局部阻力系数无效，使用通用管道参数。')
+                    roughness, minor_loss = None, None
+                if curve is not None and reference is not None and (not number(reference) or reference <= 0):
+                    self.warnings.append(f'{e.name}（{eid}）：流阻曲线参考长度须为正数，沿用通用管阻模型。')
+                    curve = None
+                if curve is None and roughness is None:
+                    fallbacks.add('管道通用摩阻')
+                elif curve is not None and reference is None:
+                    self.warnings.append(f'{e.name}（{eid}）：流阻曲线未提供参考长度，直接使用整段压降。')
                 self.paths.append(Path(f"{eid}:pipe", "pipe", jp["in"], jp["out"],
-                                       {"d": d, "L": length,
+                                       {"d": d, "L": length, 'curve': curve,
+                                        'scale': length / reference if curve and reference else 1.0,
+                                        'relative_roughness': 3.5e-4 if roughness is None else roughness / (d * 1000),
+                                        'minor_loss': minor_loss or 0.0,
                                         "elevation_bar": RHO * GRAVITY * elevation_mm / 1e8}))
             elif e.model == "pump":
                 if not p.get("on", True):
@@ -397,12 +485,16 @@ class Network:
                 pw = float(p.get("p_work", 5.5))
                 h0 = float(p.get("h0", 8.0))
                 k = max((h0 - pw) / qw ** 2, 1e-6)
+                curve = self._curve(e, 'pump_curve')
+                if curve is None:
+                    fallbacks.add('泵通用扬程曲线')
                 self.paths.append(Path(f"{eid}:pump", "pump", jp["in"], jp["out"],
-                                       {"h0": h0, "k": k}))
+                                       {"h0": h0, "k": k, 'curve': curve}))
             elif e.model == "regulator":
                 self.paths.append(Path(f"{eid}:reg", "reg_line", jp["in"], jp["out"],
                                        {"k": float(p.get("k_local", 0.02)),
-                                        "p_set": float(p.get("p_set", 3.0))}))
+                                        "p_set": float(p.get("p_set", 3.0)),
+                                        'curve': self._curve(e, 'loss_curve'), 'scale': 1.0}))
             elif e.model == "ro_mem":
                 gpd = float(p.get("gpd", 75))
                 p_test = float(p.get("p_test", 4.14))
@@ -412,40 +504,47 @@ class Network:
                     raise ValueError(f"RO 膜 {eid} 的额定测试进水 TDS 必须为非负数")
                 q_rated_lmin = gpd * GPD2LMIN
                 a_coef = q_rated_lmin / max(p_test - osmotic_bar(test_tds), 0.5)
+                filmtec = self._filmtec(e)
+                if filmtec is None:
+                    fallbacks.add('RO 膜通用模型（无温度修正）')
+                else:
+                    a_coef = q_rated_lmin / filmtec['net_test_pressure']
                 self.paths.append(Path(f"{eid}:perm", "ro_perm", jp["in"], jp["perm"],
-                                       {"a": a_coef, "rej": float(p.get("rejection", 97)) / 100.0}))
+                                       {"a": a_coef, "rej": float(p.get("rejection", 97)) / 100.0,
+                                        'filmtec': filmtec, 'conc_j': jp['conc']}))
                 self.paths.append(Path(f"{eid}:chan", "ro_channel", jp["in"], jp["conc"],
                                        {"kd": float(p.get("membrane_dp", 0.1))}))
             else:
                 self.warnings.append(f"元件 {eid}（{e.name}）模型 {e.model} 未实现，忽略")
+        if fallbacks:
+            self.warnings.append('部分元件沿用简化模型：' + '、'.join(sorted(fallbacks)) + '。')
 
 
 # ============================================================
 # 特性方程（压降形式：ΔP_model(Q)）
 # ============================================================
-def churchill_f(re: float) -> float:
+def churchill_f(re: float, eps_over_d=3.5e-4) -> float:
     re = max(re, 1e-8)
-    eps_over_d = 3.5e-4
     a = (2.457 * math.log(1.0 / ((7.0 / re) ** 0.9 + 0.27 * eps_over_d))) ** 16
     b = (37530.0 / re) ** 16
     return 8.0 / re if re < 1e-6 else ((8.0 / re) ** 12 + 1.0 / (a + b) ** 1.5) ** (1.0 / 12.0)
 
 
-def dp_pipe_of_q(q_abs_lmin: float, d: float, L: float) -> float:
+def dp_pipe_of_q(q_abs_lmin: float, d: float, L: float, relative_roughness=3.5e-4, minor_loss=0.0) -> float:
     a = math.pi * d * d / 4.0
     v = (q_abs_lmin / 60000.0) / a
     if v <= 0:
         return 0.0
     re = RHO * v * d / MU
-    f = churchill_f(re)
-    return f * (L / d) * RHO * v * v / 2.0 / 1e5
+    f = churchill_f(re, relative_roughness)
+    return (f * (L / d) + minor_loss) * RHO * v * v / 2.0 / 1e5
 
 
-def _membrane_feed_tds(net: Network, default: float, dynamic=False) -> dict:
-    feeds = [(e.junc_of_port["out"], e.params.get("tds_in", default))
-             for e in net.elems.values() if e.model == "source_p"]
+def _water_sources(net: Network, default: float, dynamic=False):
+    feeds = [(e.junc_of_port["out"], e.params.get("tds_in", default), e.params.get('temperature_c'))
+             for e in net.elems.values() if e.model == 'source_p']
     if dynamic:
-        feeds.extend((e.junc_of_port["in"], e.params.get("tds_tank"))
+        feeds.extend((e.junc_of_port["in"], e.params.get("tds_tank"), None)
                      for e in net.elems.values()
                      if e.model == "tank" and e.params.get("mode") == "charging")
     adjacent = {}
@@ -455,21 +554,93 @@ def _membrane_feed_tds(net: Network, default: float, dynamic=False) -> dict:
         adjacent.setdefault(path.j_from, []).append(path.j_to)
         adjacent.setdefault(path.j_to, []).append(path.j_from)
 
-    by_path = {}
-    for path in net.paths:
-        if path.kind != "ro_perm":
+    groups = {}
+
+    def sources(junction):
+        if junction not in groups:
+            visited = {junction}
+            pending = [junction]
+            while pending:
+                for neighbor in adjacent.get(pending.pop(), []):
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        pending.append(neighbor)
+            group = tuple((tds, temp) for j, tds, temp in feeds if j in visited)
+            groups.update(dict.fromkeys(visited, group))
+        return groups[junction]
+
+    return sources
+
+
+def _fluid(sources, default):
+    tds = {float(tds) for tds, _ in sources if tds is not None}
+    temperatures = {float(temp) for _, temp in sources if number(temp) and 0 <= temp <= 100}
+    return max(tds, default=default), min(temperatures, default=None), len(tds) > 1, len(temperatures) > 1
+
+
+def _curve_loss(path, flow):
+    parameters = path.params
+    point = abs(flow) / parameters.get('flow_scale', 1.0)
+    return math.copysign(parameters['scale'] * parameters['curve'].value(point), flow)
+
+
+def _rated_range_warnings(net, pressures, flows, sources):
+    warnings = set()
+    by_element = {}
+    for path, flow in zip(net.paths, flows, strict=True):
+        eid = path.id.split(':', 1)[0]
+        by_element.setdefault(eid, []).append((path, flow))
+        curve = path.params.get('curve')
+        if curve and not curve.includes(abs(flow) / path.params.get('flow_scale', 1.0)):
+            element = net.elems[eid]
+            warnings.add(f'{element.name}（{eid}）：流量超出曲线实测范围 '
+                         f'{curve.flows[0]:g}–{curve.flows[-1]:g} L/min，区间外结果为外推估计。')
+
+    for eid, element in net.elems.items():
+        params = element.params
+        reference = params.get('model_ref')
+        ranges = reference.get('ranges') if isinstance(reference, dict) else None
+        needs_rated_pressure = element.model == 'tank' and params.get('rated_bar') is not None
+        paths = by_element.get(eid, [])
+        if not isinstance(ranges, dict) and not needs_rated_pressure:
             continue
-        visited = {path.j_from}
-        pending = [path.j_from]
-        while pending:
-            for j in adjacent.get(pending.pop(), []):
-                if j not in visited:
-                    visited.add(j)
-                    pending.append(j)
-        # 只使用膜进水侧连通的进水边界。多进水源采用保守的较高渗透压参考值。
-        values = {float(tds) for j, tds in feeds if j in visited and (tds is not None or not dynamic)}
-        by_path[path.id] = (max(values, default=default), len(values) > 1)
-    return by_path
+        active = next((path for path, _ in paths if path.kind == 'ro_perm'), None)
+        active = active or (paths[0][0] if paths else None)
+        inlet = next((element.junc_of_port[key] for key in ('in', 'out') if key in element.junc_of_port),
+                     active.j_from if active else None)
+        if inlet is None:
+            continue
+        tank_pressure = pressures[inlet]
+        rated = params.get('rated_bar')
+        if needs_rated_pressure and (not number(rated) or rated <= 0 or
+                                     number(params.get('p_pre')) and rated <= params['p_pre']):
+            warnings.add(f'{element.name}（{eid}）：额定表压必须大于预充表压。')
+        elif needs_rated_pressure and tank_pressure > rated + 1e-8:
+            warnings.add(f'{element.name}（{eid}）：桶压超出额定表压 {rated:g} bar。')
+        if not isinstance(ranges, dict):
+            continue
+        water_tds, temperature, _, _ = _fluid(sources(inlet), None)
+        metrics = {'temperature_c': temperature, 'feed_tds_ppm': water_tds,
+                   'feed_pressure_bar': tank_pressure, 'inlet_pressure_bar': tank_pressure,
+                   'tank_pressure_bar': tank_pressure, 'pressure_bar': tank_pressure}
+        if paths:
+            reference_flow = max(abs(flow) for _, flow in paths)
+            if element.model == 'ro_mem':
+                reference_flow = max(sum(float(flow) for _, flow in paths), 0.0)
+            pressure_drop = (pressures[active.j_from] - pressures[active.j_to])
+            metrics.update(flow_lmin=reference_flow, feed_flow_lmin=reference_flow,
+                           head_bar=-pressure_drop, pressure_drop_bar=abs(pressure_drop))
+        for name, bounds in ranges.items():
+            if name not in metrics or not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+                continue
+            value = metrics[name]
+            lower, upper = bounds
+            if number(value) and (number(lower) and value < lower - 1e-8 or number(upper) and value > upper + 1e-8):
+                warnings.add(f'{element.name}（{eid}）：{name} 超出型号适用范围 '
+                             f'[{lower if lower is not None else "未设下限"}, {upper if upper is not None else "未设上限"}]。')
+            elif name == 'temperature_c' and value is None:
+                warnings.add(f'{element.name}（{eid}）：未提供可判定的实际水温，无法校验型号适用温度。')
+    return sorted(warnings)
 
 
 # ============================================================
@@ -497,6 +668,8 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     if not net.paths:
         p = np.array([j.p_fixed if j.is_boundary else np.nan for j in net.junctions])
         q_vals = np.zeros(0)
+        sources = _water_sources(net, tds_in_default, dynamic)
+        warn += _rated_range_warnings(net, p, q_vals, sources)
         tds_map = _propagate_tds(net, p, q_vals, live, strict=dynamic)
         summary = _summary(net, p, q_vals, tds_map)
         res = {"ok": True,
@@ -512,6 +685,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     #    → 删路径 → 重新分量分析 → 重解，直到稳定。
     frozen_j = set()
     feed_tds_by_path = {}
+    filmtec_conditions = {}
 
     def smooth_plus(v: float, eps: float) -> float:
         return 0.5 * (v + math.sqrt(v * v + eps * eps))
@@ -520,33 +694,48 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
         pr, k = pa.params, pa.kind
         qp = smooth_plus(q, eps)
         if k == "kq2":
-            return pr["k"] * q * abs(q)
+            return _curve_loss(pa, q) if pr.get('curve') else pr['k'] * q * abs(q)
         if k == "orifice":
-            return (qp / pr["c"]) ** 2
+            return _curve_loss(pa, qp) if pr.get('curve') else (qp / pr['c']) ** 2
         if k == "pump":
-            return -(pr["h0"] - pr["k"] * qp * qp)
+            return -pr['curve'].value(qp, pump=True) if pr.get('curve') else -(pr['h0'] - pr['k'] * qp * qp)
         if k == "ro_perm":
             return osmotic_bar(feed_tds_by_path[pa.id][0]) + q / pr["a"]
         if k == "ro_channel":
             return pr["kd"] * q
         if k == "pipe":
             s = 1.0 if q >= 0 else -1.0
-            return s * dp_pipe_of_q(abs(q), pr["d"], pr["L"]) + pr["elevation_bar"]
+            friction = (_curve_loss(pa, q) if pr.get('curve') else
+                        s * dp_pipe_of_q(abs(q), pr['d'], pr['L'], pr['relative_roughness'], pr['minor_loss']))
+            return friction + pr['elevation_bar']
         raise ValueError(k)
 
-    def path_residual(pa: Path, q: float, p, eps: float) -> float:
+    def path_residual(pa: Path, q: float, p, eps: float, q_concentrate=0.0) -> float:
         dp_actual = p[pa.j_from] - p[pa.j_to]
         if pa.kind == "check":
             # 正向时使用开启压差加流阻，关闭时 Q=0 且压差低于开启值。
-            pressure_slack = pa.params["crack"] + (max(q, 0.0) / pa.params["c"]) ** 2 - dp_actual
+            flow = max(q, 0.0)
+            loss = _curve_loss(pa, flow) if pa.params.get('curve') else (flow / pa.params['c']) ** 2
+            pressure_slack = pa.params['crack'] + loss - dp_actual
             return min(q, pressure_slack)
         if pa.kind == "reg_line":
             # 正向出口取设定压力与全开能达到的压力中的较低值。
             # 另有压力源抬高下游压力时关阀，保留下游自身的边界条件。
-            flow_slack = pa.params["k"] * max(q, 0.0) ** 2 - dp_actual
+            flow = max(q, 0.0)
+            loss = _curve_loss(pa, flow) if pa.params.get('curve') else pa.params['k'] * flow ** 2
+            flow_slack = loss - dp_actual
             setting_slack = p[pa.j_to] - pa.params["p_set"]
             return min(q, max(flow_slack, setting_slack))
-        if dynamic and pa.kind in ("orifice", "pump"):
+        if pa.id in filmtec_conditions:
+            temperature, tcf_ratio = filmtec_conditions[pa.id]
+            forward_permeate = max(0.0, q)
+            forward_feed = forward_permeate + max(0.0, q_concentrate)
+            # Bound the low-recovery concentration approximation near dry outlets.
+            recovery = min(0.8, forward_permeate / forward_feed) if forward_feed > 1e-9 else 0.0
+            osmotic = filmtec_osmotic_bar(feed_tds_by_path[pa.id][0], temperature, pa.params['rej'], recovery)
+            avg_channel_loss = (p[pa.j_from] - p[pa.params['conc_j']]) / 2
+            return osmotic + q / (pa.params['a'] * tcf_ratio) + avg_channel_loss - dp_actual
+        if (dynamic and pa.kind in ('orifice', 'pump')) or (pa.kind == 'pump' and pa.params.get('curve')):
             return min(q, dp_model(pa, q, eps) - dp_actual)
         return dp_model(pa, q, eps) - dp_actual
 
@@ -595,6 +784,9 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
         unknowns = [ji for ji in live_active if not net.junctions[ji].is_boundary]
         jidx = {ji: n for n, ji in enumerate(unknowns)}
         n_p, n_q = len(jidx), len(net.paths)
+        path_indexes = {path.id: index for index, path in enumerate(net.paths)}
+        concentration_indexes = {path.id: path_indexes.get(path.id.removesuffix(':perm') + ':chan')
+                                 for path in net.paths if path.id in filmtec_conditions}
         if n_p + n_q == 0:
             return p_fixed, np.zeros(0), None, 0.0
         x0 = np.zeros(n_p + n_q)
@@ -632,7 +824,9 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
             for ji, n in jidx.items():
                 r[n] = accum[ji]
             for qi, pa in enumerate(net.paths):
-                r[n_p + qi] = path_residual(pa, float(x[n_p + qi]), p, eps)
+                channel = concentration_indexes.get(pa.id)
+                concentrate = float(x[n_p + channel]) if channel is not None else 0.0
+                r[n_p + qi] = path_residual(pa, float(x[n_p + qi]), p, eps, concentrate)
             return r
 
         if warm_start is not None:
@@ -672,7 +866,27 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
                         "该区段压力不确定（N/A）。")
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in frozen_paths]
             continue
-        feed_tds_by_path = _membrane_feed_tds(net, tds_in_default, dynamic)
+        sources = _water_sources(net, tds_in_default, dynamic)
+        feed_tds_by_path = {path.id: _fluid(sources(path.j_from), tds_in_default)
+                            for path in net.paths if path.kind == 'ro_perm'}
+        filmtec_conditions = {}
+        membrane_warnings = []
+        for path in net.paths:
+            filmtec = path.params.get('filmtec')
+            if not filmtec:
+                continue
+            _, temperature, _, multiple_temperatures = feed_tds_by_path[path.id]
+            rated_temp = filmtec['temperature']
+            element = net.elems[path.id.split(':', 1)[0]]
+            if temperature is None:
+                temperature = rated_temp
+                membrane_warnings.append(f'{element.name}（{element.id}）：未填写实际进水温度，暂用额定测试水温。')
+            elif multiple_temperatures:
+                membrane_warnings.append(f'{element.name}（{element.id}）：连通多个不同水温的进水源，采用较低水温估算。')
+            tcf_ratio = filmtec_temperature_factor(temperature) / filmtec_temperature_factor(rated_temp)
+            filmtec_conditions[path.id] = temperature, tcf_ratio
+        if filmtec_conditions:
+            membrane_warnings.append('RO 膜通量按净驱动压力与 FilmTec 温度修正估算，脱盐率沿用额定值。')
         p, q_vals, err, last_hard_res = solve_core()
         if err:
             return _err(err, warn), None
@@ -692,13 +906,17 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in set(newly_closed)]
             continue
         break
-    if any(multiple for _, multiple in feed_tds_by_path.values()):
+    if any(multiple for _, _, multiple, _ in feed_tds_by_path.values()):
         warn.append("膜进水侧连通多个不同 TDS 的进水源，渗透压采用其中较高 TDS 估算。")
+    warn += membrane_warnings
+    warn += _rated_range_warnings(net, p, q_vals, sources)
     live_active = [ji for ji in live if ji not in frozen_j]
 
     tds_map = _propagate_tds(net, p, q_vals, live_active, strict=dynamic)
     elems_out = _elements_out(net, p, q_vals)
     summary = _summary(net, p, q_vals, tds_map)
+    if filmtec_conditions and summary['recovery_pct'] > 80:
+        warn.append('RO 膜回收率超过低回收率近似范围，水质与流量属于外推估计。')
     checks = _checks(net, p, summary)
 
     res = {"ok": True, "warnings": warn, "checks": checks,

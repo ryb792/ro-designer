@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "aquatec-8800-88x0",
+      "component_type": "pump",
+      "manufacturer": "Aquatec International, Inc.",
+      "model": "8800 88XX-2X03-B594（88X0 泵头）",
+      "source": "https://aquatec.com/documents/downloads/8800%20Series%2024VDC%202.35%20LPM.pdf#page=2",
+      "version": "DS88XX-2X03-B594（未标明修订号）",
+      "source_kind": "manufacturer",
+      "units": {
+        "pump_curve": "[L/min, bar]",
+        "flow_lmin": "L/min",
+        "head_bar": "bar",
+        "inlet_pressure_bar": "bar",
+        "temperature_c": "°C"
+      },
+      "ranges": {
+        "flow_lmin": [0.83, 1.89],
+        "head_bar": [0, 5.515806],
+        "inlet_pressure_bar": [null, 4.136854],
+        "temperature_c": [null, 77]
+      },
+      "params": {
+        "pump_curve": [
+          [0.83, 5.515806],
+          [1.14, 4.826330],
+          [1.25, 4.136854],
+          [1.32, 3.447379],
+          [1.40, 2.757903],
+          [1.48, 2.068427],
+          [1.59, 1.378951],
+          [1.70, 0.689476],
+          [1.89, 0]
+        ]
+      },
+      "notes": "第 2 页 88X0 泵头性能表，24 VDC，灌注入口表压为 0 psi，水温及环境温度为 21°C。横坐标是流量，纵坐标是按厂家表中出水表压换算的压差；零压差点对应敞口出水。表中未提供关闭出口时的零流量扬程。压力与温度上限分别为厂家允许的入口表压及液体温度。"
+    },
+    {
+      "id": "dupont-filmtec-bw60-1812-75",
+      "component_type": "ro_mem",
+      "manufacturer": "DuPont Water Solutions",
+      "model": "FilmTec BW60-1812-75",
+      "source": "https://www.dupont.com/content/dam/water/amer/us/en/water/public/documents/en/RO-FilmTec-BW60-1812-75-PDS-45-D01705-en.pdf",
+      "version": "45-D01705-en Rev. 7（2022-12）",
+      "source_kind": "manufacturer",
+      "units": {
+        "gpd": "US gal/day",
+        "p_test": "bar",
+        "test_tds_ppm": "ppm",
+        "test_temperature_c": "°C",
+        "test_recovery_pct": "%",
+        "rejection": "%",
+        "feed_pressure_bar": "bar",
+        "feed_flow_lmin": "L/min",
+        "temperature_c": "°C"
+      },
+      "ranges": {
+        "feed_pressure_bar": [null, 10],
+        "feed_flow_lmin": [null, 7.6],
+        "temperature_c": [null, 45]
+      },
+      "params": {
+        "gpd": 75,
+        "p_test": 3.4,
+        "test_tds_ppm": 250,
+        "test_temperature_c": 25,
+        "test_recovery_pct": 15,
+        "rejection": 99,
+        "temperature_model": "filmtec"
+      },
+      "notes": "测试水为软化自来水。厂家给出的 99% 是典型稳定脱盐率，最低值 96%，单支膜额定产水量允许偏差 ±20%。所列压力上限仅适用于膜元件，膜壳允许压力应另行核对。连续运行 pH > 10 时的温度上限为 35°C。温度修正采用 FilmTec 技术手册公式 73–74：https://www.dupont.com/content/dam/water/amer/us/en/water/public/documents/en/RO-NF-FilmTec-Manual-45-D01504-en.pdf#page=131"
+    },
+    {
+      "id": "pentair-pentek-p5-155014-43",
+      "component_type": "pp",
+      "manufacturer": "Pentair",
+      "model": "Pentek P5（155014-43）",
+      "source": "https://www.pentair.com/content/dam/extranet/web/nam/pentek/spec-sheets/310060-pentek-p-series-spec-sheet.pdf#page=2",
+      "version": "310060 Rev. E SE16",
+      "source_kind": "manufacturer",
+      "units": {
+        "q_rated": "L/min",
+        "dp_rated": "bar",
+        "temperature_c": "°C"
+      },
+      "ranges": {
+        "temperature_c": [4.4, 62.8]
+      },
+      "params": {
+        "q_rated": 18.927059,
+        "dp_rated": 0.013790
+      },
+      "notes": "5 μm 标称过滤精度。取第 2 页规格表的初始压降 0.2 psi @ 5 US gal/min，并以英制原值统一换算。当前模型使用该单点估算其他流量时的阻力，滤芯堵塞及其他流量下的压降应实测。"
+    },
+    {
+      "id": "gws-ro-132-1-4-gry",
+      "component_type": "tank",
+      "manufacturer": "Global Water Solutions",
+      "model": "RO-132 1/4 GRY",
+      "source": "https://www.globalwatersolutions.com/sa/ro-132-1-4-gry-special-001.html",
+      "version": "厂家产品页（未标明修订号）",
+      "source_kind": "manufacturer",
+      "units": {
+        "capacity_l": "L",
+        "p_pre": "bar",
+        "rated_bar": "bar",
+        "tank_pressure_bar": "bar",
+        "temperature_c": "°C"
+      },
+      "ranges": {
+        "tank_pressure_bar": [null, 6.9],
+        "temperature_c": [null, 50]
+      },
+      "params": {
+        "capacity_l": 18,
+        "p_pre": 0.5,
+        "rated_bar": 6.9
+      },
+      "notes": "18 L 为厂家标称总容积，暂用于气囊容积模型。可取水量取决于预充压力、充水压力与取水截止压力，需单独实测。厂家标注接口为 1/4 英寸 MNPT，应用此参数后应核对实际模型的接头及尺寸。"
+    }
+  ]
+}

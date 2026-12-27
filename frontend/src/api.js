@@ -10,6 +10,11 @@ async function jfetch(url, opts = {}) {
 }
 
 export const getComponents = () => jfetch('/api/components')
+export const getComponentModels = () => jfetch('/api/component-models')
+export const saveComponentModels = models => jfetch('/api/component-models', {
+  method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ models }),
+})
+export const deleteComponentModel = id => jfetch(`/api/component-models/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const evaluateCalibration = (request) => jfetch('/api/calibration', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
 })

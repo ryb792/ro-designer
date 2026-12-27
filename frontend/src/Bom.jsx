@@ -67,21 +67,28 @@ export function partsList(nodes, lib, tubeGroups) {
   const quantities = new Map()
   const straightLengths = new Map()
   for (const { data } of nodes) {
+    const profile = data.params.model_ref
+    const key = profile?.model ? JSON.stringify([data.compId, profile.id, profile.model, profile.version]) : data.compId
     if (data.compId === 'pipe') {
       const size = data.params.size === '3分' ? '3分' : '2分'
       const length = Math.max(0, Number(data.params.length_m) || 0)
-      if (Number.isFinite(length)) straightLengths.set(size, (straightLengths.get(size) || 0) + length)
+      const tubeKey = key === 'pipe' ? size : `${key}-${size}`
+      const previous = straightLengths.get(tubeKey)
+      if (Number.isFinite(length)) straightLengths.set(tubeKey, { size, profile, length: (previous?.length || 0) + length })
     } else {
-      quantities.set(data.compId, (quantities.get(data.compId) || 0) + 1)
+      const previous = quantities.get(key)
+      quantities.set(key, { type: data.compId, quantity: (previous?.quantity || 0) + 1, profile })
     }
   }
   const parts = []
-  for (const [id, quantity] of quantities) {
-    const bom = definitions.get(id)?.bom
+  for (const [id, { type, quantity, profile }] of quantities) {
+    const bom = definitions.get(type)?.bom
     if (!bom) continue
-    const price = bom.unit_price ?? null
-    parts.push({ id, item: bom.item, quantity, unit: '个', price,
-      total: price == null ? null : quantity * price, source: bom.source, note: bom.note })
+    const price = profile?.model ? null : bom.unit_price ?? null
+    const item = profile?.model ? [profile.manufacturer, profile.model].filter(Boolean).join(' ') : bom.item
+    parts.push({ id, item, quantity, unit: '个', price,
+      total: price == null ? null : quantity * price, source: profile?.source || bom.source,
+      note: profile?.model ? [definitions.get(type)?.name, profile.version].filter(Boolean).join(' · ') : bom.note })
   }
   for (const group of tubeGroups) {
     const length = group.cutLength / 1000
@@ -90,10 +97,16 @@ export function partsList(nodes, lib, tubeGroups) {
       quantity: length.toFixed(3), unit: 'm', price, total: price == null ? null : Math.ceil(length) * price,
       note: profileText(group), source: price == null ? '暂无价格' : '预算按整米向上取整' })
   }
-  for (const [size, length] of straightLengths) {
+  for (const [id, { size, profile, length }] of straightLengths) {
     if (!length) continue
+    if (profile?.model) {
+      parts.push({ id, item: [profile.manufacturer, profile.model].filter(Boolean).join(' '),
+        quantity: length.toFixed(3), unit: 'm', price: null, total: null,
+        source: profile.source, note: `PE 直管 ${size} · ${profile.version}` })
+      continue
+    }
     const price = size === '2分' ? 1 : 2
-    parts.push({ id: size, item: `PE 直管 ${size}`, quantity: length.toFixed(3), unit: 'm',
+    parts.push({ id, item: `PE 直管 ${size}`, quantity: length.toFixed(3), unit: 'm',
       price, total: Math.ceil(length) * price, source: '单独添加的直管 · 预算按整米向上取整' })
   }
   return parts

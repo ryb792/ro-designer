@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, addEdge } from 'reactflow'
 import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles, evaluateCalibration } from './api.js'
+import { deleteComponentModel, getComponentModels, saveComponentModels } from './api.js'
 import { captureAssemblyViews } from './assemblyCapture.js'
 import { buildAssembly, edgeId, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
@@ -18,6 +19,7 @@ import { newSimulationRun, restoreSimulationRuns, sameSimulationGraph } from './
 import Bom, { partsList } from './Bom.jsx'
 import { isEditorField, shortcutFor } from './shortcuts.js'
 import CalibrationCenter from './CalibrationCenter.jsx'
+import ComponentModelLibrary from './ComponentModelLibrary.jsx'
 import WorkbenchDialog from './WorkbenchDialog.jsx'
 import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibration, undoCalibration } from './calibrationProject.js'
 import './assembly.css'
@@ -117,6 +119,10 @@ export default function App() {
   const dynamicRunId = useRef(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [modelTargetId, setModelTargetId] = useState('')
+  const [modelCatalog, setModelCatalog] = useState(null)
+  const [modelLoadError, setModelLoadError] = useState('')
   const calibrationBasis = useRef(null)
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState('')
@@ -142,6 +148,7 @@ export default function App() {
   const expanded = useMemo(() => simulationGraph(graph, scene.routes), [graph, scene])
   const analysisGraph = layout === '3d' ? expanded : graph
   const selectedNode = selection?.kind === 'component' ? nodes.find(node => node.id === selection.id) : null
+  const modelTarget = nodes.find(node => node.id === modelTargetId)
   const selectedItem = scene.byId[selectedNode?.id]
   const selectedRoute = selection?.kind === 'tube' ? scene.routes[selection.id] : null
   const payload = useMemo(() => schemeDocument(project, simulationRuns), [project, simulationRuns])
@@ -431,6 +438,7 @@ export default function App() {
     setResult(null)
     setDynamicRun(null)
     setCalibrationOpen(false)
+    setModelOpen(false)
     calibrationBasis.current = null
     runsRef.current = runs
     setSimulationRuns(runs)
@@ -671,9 +679,36 @@ export default function App() {
     calibrationBasis.current = null
   }
 
+  function openModelLibrary() {
+    setModelTargetId(selectedNode?.id || '')
+    setModelOpen(true)
+    loadModelLibrary()
+  }
+
+  async function loadModelLibrary() {
+    setModelLoadError('')
+    setModelCatalog(null)
+    try { setModelCatalog(await getComponentModels()) }
+    catch (reason) { setModelLoadError(reason.message) }
+  }
+
+  function applyModel(profile) {
+    const target = projectRef.current.nodes.find(node => node.id === modelTargetId)
+    if (!target || target.data.compId !== profile.component_type) throw new Error('请选择同类元件作为应用目标。')
+    const params = { ...target.data.params }
+    const previousKeys = params.model_ref?.parameter_keys
+    if (Array.isArray(previousKeys)) for (const key of previousKeys) delete params[key]
+    const { id, manufacturer, model, source, version, source_kind, ranges, units, notes, builtin } = profile
+    const model_ref = { id, manufacturer, model, source, version, source_kind, ranges, units, notes, builtin,
+      parameter_keys: Object.keys(profile.params) }
+    const next = { ...params, ...structuredClone(profile.params), model_ref }
+    commit(before => ({ ...before, nodes: before.nodes.map(node => node.id === target.id
+      ? { ...node, data: { ...node.data, params: next } } : node) }))
+  }
+
   useEffect(() => {
     function onKey(event) {
-      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen, ready: Boolean(lib) })
+      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen || modelOpen, ready: Boolean(lib) })
       if (!action) return
       event.preventDefault()
       switch (action) {
@@ -735,6 +770,7 @@ export default function App() {
         <span className="save-status" role="status">{saveNote}</span>
       </div>
       <div className="cad-project-actions cad-file-tools">
+        <button type="button" onClick={openModelLibrary}>元件型号库</button>
         <button type="button" onClick={() => setCalibrationOpen(true)}>实测校准</button>
         <button type="button" disabled={busy} onClick={() => { setExportError(''); setExportOpen(true) }}>导出资料</button>
         <button type="button" className="danger" onClick={doDelete} disabled={!activeName}>删除方案</button>
@@ -844,6 +880,22 @@ export default function App() {
         onChange={calibration => commit(before => ({ ...before, calibration }), false, false)}
         onEvaluate={compareCalibration} onApply={confirmCalibration}
         onUndo={() => commit(undoCalibration)} />
+    </WorkbenchDialog>}
+    {modelOpen && <WorkbenchDialog title="元件型号库" onClose={() => setModelOpen(false)}>
+      {modelLoadError ? <p role="alert">{modelLoadError} <button onClick={loadModelLibrary}>重新加载</button></p>
+        : !modelCatalog ? <p role="status">正在读取本机型号库…</p> : <>
+          <label className="workbench-target">应用到方案元件<select aria-label="应用到方案元件" value={modelTargetId}
+            onChange={event => setModelTargetId(event.target.value)}>
+            <option value="">浏览型号</option>
+            {nodes.map(node => <option key={node.id} value={node.id}>
+              {scene.byId[node.id]?.label || node.data.compDef.name} · {node.id}
+            </option>)}
+          </select></label>
+          <ComponentModelLibrary catalog={modelCatalog} lib={lib}
+            selectedComponent={modelTarget && { id: modelTarget.id, compId: modelTarget.data.compId, params: modelTarget.data.params }}
+            onApply={applyModel} onSave={async models => setModelCatalog(await saveComponentModels(models))}
+            onDelete={async id => setModelCatalog(await deleteComponentModel(id))} />
+        </>}
     </WorkbenchDialog>}
     {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} simulationRuns={simulationRuns}
       preferredRunId={selectedRunId}
