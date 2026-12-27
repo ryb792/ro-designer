@@ -57,6 +57,16 @@ def simulate(graph: GraphModel):
     return result
 
 
+@app.post("/api/calibration")
+def calibrate(payload: dict):
+    from calibration import evaluate
+
+    try:
+        return evaluate(payload, LIB)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @app.post("/api/simulate/dynamic")
 def simulate_dynamic(payload: dict):
     request = {key: value for key, value in payload.items() if key != "run_id"}

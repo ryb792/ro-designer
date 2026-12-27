@@ -69,6 +69,7 @@ export function parseDesignFile(text) {
   const title = typeof source?.title === 'string' ? source.title.trim() : ''
   return { graph, title,
     ...(Array.isArray(source?.simulation_runs) ? { simulation_runs: source.simulation_runs } : {}),
+    ...(source?.calibration && typeof source.calibration === 'object' ? { calibration: source.calibration } : {}),
     ...(source?.result?.ok === true ? { result: source.result, saved_at: source.saved_at } : {}),
   }
 }

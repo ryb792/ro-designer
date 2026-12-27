@@ -10,6 +10,9 @@ async function jfetch(url, opts = {}) {
 }
 
 export const getComponents = () => jfetch('/api/components')
+export const evaluateCalibration = (request) => jfetch('/api/calibration', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+})
 export const simulate = (graph) =>
   jfetch('/api/simulate', {
     method: 'POST',

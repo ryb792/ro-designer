@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider, addEdge } from 'reactflow'
-import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles } from './api.js'
+import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles, evaluateCalibration } from './api.js'
 import { captureAssemblyViews } from './assemblyCapture.js'
 import { buildAssembly, edgeId, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
@@ -17,6 +17,9 @@ import SimulationHistory from './SimulationHistory.jsx'
 import { newSimulationRun, restoreSimulationRuns, sameSimulationGraph } from './simulationHistory.js'
 import Bom, { partsList } from './Bom.jsx'
 import { isEditorField, shortcutFor } from './shortcuts.js'
+import CalibrationCenter from './CalibrationCenter.jsx'
+import WorkbenchDialog from './WorkbenchDialog.jsx'
+import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibration, undoCalibration } from './calibrationProject.js'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -57,6 +60,11 @@ function graphJson({ nodes, edges, assembly }) {
       to_node: edge.target, to_port: edge.targetHandle })),
     ...(assembly ? { assembly } : {}),
   }
+}
+
+function schemeDocument(project, runs) {
+  return { graph: graphJson(project), simulation_runs: runs,
+    ...(project.calibration ? { calibration: project.calibration } : {}) }
 }
 
 function makeSample(lib) {
@@ -108,6 +116,8 @@ export default function App() {
   const [dynamicBusy, setDynamicBusy] = useState(false)
   const dynamicRunId = useRef(null)
   const [exportOpen, setExportOpen] = useState(false)
+  const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const calibrationBasis = useRef(null)
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState('')
   const [result, setResult] = useState(null)
@@ -134,7 +144,7 @@ export default function App() {
   const selectedNode = selection?.kind === 'component' ? nodes.find(node => node.id === selection.id) : null
   const selectedItem = scene.byId[selectedNode?.id]
   const selectedRoute = selection?.kind === 'tube' ? scene.routes[selection.id] : null
-  const payload = useMemo(() => ({ graph, simulation_runs: simulationRuns }), [graph, simulationRuns])
+  const payload = useMemo(() => schemeDocument(project, simulationRuns), [project, simulationRuns])
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload])
   const selectedRun = simulationRuns.find(run => run.id === selectedRunId)
 
@@ -195,7 +205,7 @@ export default function App() {
     const { activeName: savedName, schemeName: entered } = schemeNames.current
     if (!savedName || savedName !== entered.trim()) return
     const scope = projectScope.current
-    const data = { graph: graphJson(projectRef.current), simulation_runs: next }
+    const data = schemeDocument(projectRef.current, next)
     enqueueSave(savedName, data).then(() => {
       if (scope !== projectScope.current || schemeNames.current.activeName !== savedName) return
       savedRef.current = JSON.stringify(data)
@@ -229,7 +239,7 @@ export default function App() {
   }
 
   function flushNamedScheme() {
-    const current = { graph: graphJson(projectRef.current), simulation_runs: runsRef.current }
+    const current = schemeDocument(projectRef.current, runsRef.current)
     const key = JSON.stringify(current)
     if (!activeName || activeName !== schemeName.trim() || savedRef.current === key) return saves.current.catch(() => {})
     return enqueueSave(activeName, current).then(() => {
@@ -420,6 +430,8 @@ export default function App() {
     updateProject(next)
     setResult(null)
     setDynamicRun(null)
+    setCalibrationOpen(false)
+    calibrationBasis.current = null
     runsRef.current = runs
     setSimulationRuns(runs)
     setSelectedRunId(runs[0]?.id || '')
@@ -466,7 +478,7 @@ export default function App() {
       && !globalThis.confirm(`覆盖已保存的方案「${name}」？`)) return
     const ticket = loadIndex.current
     try {
-      const current = { graph: graphJson(projectRef.current), simulation_runs: runsRef.current }
+      const current = schemeDocument(projectRef.current, runsRef.current)
       const saved = await enqueueSave(name, current)
       if (ticket !== loadIndex.current) return
       savedRef.current = JSON.stringify(current)
@@ -485,12 +497,13 @@ export default function App() {
       const data = await loadScheme(name)
       if (ticket !== loadIndex.current) return
       const next = fromGraph(data.graph, lib)
+      if (data.calibration) next.calibration = restoreCalibration(data.calibration)
       const runs = projectSimulationRuns(data, next)
       resetProject(next, runs)
       setSchemeName(name)
       setActiveName(name)
       setSaveNote('已打开')
-      savedRef.current = JSON.stringify({ graph: graphJson(next), simulation_runs: runs })
+      savedRef.current = JSON.stringify(schemeDocument(next, runs))
     } catch (reason) { if (ticket === loadIndex.current) setError(`读取失败：${reason.message}`) }
   }
 
@@ -501,6 +514,7 @@ export default function App() {
       const source = parseDesignFile(await file.text())
       const { graph: imported, title } = source
       const next = fromGraph(imported, lib)
+      if (source.calibration) next.calibration = restoreCalibration(source.calibration)
       if (next.nodes.length !== imported.nodes.length || next.edges.length !== imported.edges.length) {
         throw new Error('方案含有当前元件库不支持的元件或连接')
       }
@@ -623,7 +637,8 @@ export default function App() {
       const materials = partsList(nodes, lib, cut.groups)
       const report_meta = { author: author.trim(), revision: revision.trim(), notes: notes.trim() }
       const project_data = files.includes('project') ? { format: 'ro-designer', version: 1, title, graph,
-        ...(simulation_runs.length ? { simulation_runs } : {}) } : undefined
+        ...(simulation_runs.length ? { simulation_runs } : {}),
+        ...(project.calibration ? { calibration: project.calibration } : {}) } : undefined
       const logical_graph = { nodes: graph.nodes, edges: graph.edges }
       const assembly_details = exportAssemblyDetails(logical_graph, scene, assembly.cabinet)
       await downloadDesignFiles({ title, files, sections, report_meta, project_data,
@@ -637,9 +652,28 @@ export default function App() {
     finally { setExportBusy(false) }
   }
 
+  async function compareCalibration(request) {
+    if (!validSimulationRoutes()) throw new Error('请先复核三维管路，或切换原理图再运行。')
+    const basis = projectRef.current
+    const mode = layout === '3d' ? 'assembly' : 'schematic'
+    calibrationBasis.current = null
+    const report = await evaluateCalibration({ ...request, mode, graph: analysisGraph })
+    if (basis !== projectRef.current) throw new Error('方案或实测数据已更新，请重新计算。')
+    calibrationBasis.current = { basis, report, mode }
+    return report
+  }
+
+  function confirmCalibration(report) {
+    const state = calibrationBasis.current
+    if (state?.report !== report || state.basis !== projectRef.current) throw new Error('当前拟合结果已过期，请重新计算。')
+    const next = applyCalibration(state.basis, report, crypto.randomUUID(), new Date().toISOString(), state.mode)
+    commit(() => next)
+    calibrationBasis.current = null
+  }
+
   useEffect(() => {
     function onKey(event) {
-      const action = shortcutFor(event, { layout, dialogOpen: exportOpen, ready: Boolean(lib) })
+      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen, ready: Boolean(lib) })
       if (!action) return
       event.preventDefault()
       switch (action) {
@@ -701,6 +735,7 @@ export default function App() {
         <span className="save-status" role="status">{saveNote}</span>
       </div>
       <div className="cad-project-actions cad-file-tools">
+        <button type="button" onClick={() => setCalibrationOpen(true)}>实测校准</button>
         <button type="button" disabled={busy} onClick={() => { setExportError(''); setExportOpen(true) }}>导出资料</button>
         <button type="button" className="danger" onClick={doDelete} disabled={!activeName}>删除方案</button>
       </div>
@@ -803,6 +838,13 @@ export default function App() {
         </div>
       </aside>
     </div>
+    {calibrationOpen && <WorkbenchDialog title="实测校准中心" onClose={() => setCalibrationOpen(false)}>
+      <CalibrationCenter data={project.calibration || EMPTY_CALIBRATION} graph={graph} lib={lib}
+        activeValid={calibrationMatches(nodes, project.calibration?.active)}
+        onChange={calibration => commit(before => ({ ...before, calibration }), false, false)}
+        onEvaluate={compareCalibration} onApply={confirmCalibration}
+        onUndo={() => commit(undoCalibration)} />
+    </WorkbenchDialog>}
     {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} simulationRuns={simulationRuns}
       preferredRunId={selectedRunId}
       onClose={() => setExportOpen(false)} onExport={doExport} busy={exportBusy} error={exportError} />}
