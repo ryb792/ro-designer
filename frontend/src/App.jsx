@@ -88,6 +88,7 @@ export default function App() {
   const [project, setProject] = useState(empty)
   const [selection, setSelection] = useState(null)
   const [firstPort, setFirstPort] = useState(null)
+  const [schematicCancelCount, setSchematicCancelCount] = useState(0)
   const [workPoint, setWorkPoint] = useState(null)
   const [mode, setMode] = useState('select')
   const [layout, setLayout] = useState('3d')
@@ -396,6 +397,7 @@ export default function App() {
   function cancelSelection() {
     changeMode('select')
     select(null)
+    if (layout === '2d') setSchematicCancelCount(count => count + 1)
     const cleared = clearSchematicSelection(projectRef.current)
     if (cleared !== projectRef.current) updateProject(cleared)
   }
@@ -738,7 +740,7 @@ export default function App() {
           <div className="canvas-wrap"><ReactFlowProvider><Canvas
             nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
             onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
-            result={result} showResult />
+            cancelCount={schematicCancelCount} result={result} showResult />
           </ReactFlowProvider></div>
         </> : <AssemblyViewport
           scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}

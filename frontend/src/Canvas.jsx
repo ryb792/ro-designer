@@ -1,6 +1,6 @@
-import React, { memo, useEffect, useState } from 'react'
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMode,
-         useReactFlow, applyNodeChanges, applyEdgeChanges } from 'reactflow'
+         useReactFlow, useStoreApi, applyNodeChanges, applyEdgeChanges } from 'reactflow'
 import { CompArt } from './art.jsx'
 
 const SIDE_POS = { left: Position.Left, right: Position.Right, bottom: Position.Bottom, top: Position.Top }
@@ -174,9 +174,19 @@ const CompNode = memo(function CompNode({ data, selected }) {
 const nodeTypes = { comp: CompNode }
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
-                                 onSelect, result, showResult }) {
+                                 onSelect, cancelCount, result, showResult }) {
   const { screenToFlowPosition } = useReactFlow()
+  const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
+  const cancelledConnection = useRef(false)
+
+  useLayoutEffect(() => {
+    const { connectionClickStartHandle, connectionStartHandle, cancelConnection } = store.getState()
+    if (!connectionClickStartHandle && !connectionStartHandle) return
+    cancelledConnection.current = true
+    store.setState({ connectionClickStartHandle: null })
+    cancelConnection()
+  }, [cancelCount, store])
 
   useEffect(() => {
     const stop = event => { if (event.type === 'blur' || event.code === 'Space') setSpacePan(false) }
@@ -215,7 +225,7 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       edges={edges}
       onNodesChange={changes => setNodes(items => applyNodeChanges(changes, items))}
       onEdgesChange={changes => setEdges(items => applyEdgeChanges(changes, items))}
-      onConnect={onConnect}
+      onConnect={connection => { if (!cancelledConnection.current) onConnect(connection) }}
       onDrop={(ev) => {
         ev.preventDefault()
         const compId = ev.dataTransfer.getData('application/ro-comp')
@@ -230,10 +240,14 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       tabIndex={0}
       aria-label="水路与电路原理图"
       onPointerDownCapture={event => {
+        if (event.button === 0 && event.target.closest('.react-flow__handle')) cancelledConnection.current = false
         if (event.button !== 2 && event.target.closest('.react-flow__pane')
           && !event.target.closest('button, input, select, textarea, a')) {
           event.currentTarget.focus({ preventScroll: true })
         }
+      }}
+      onClickCapture={event => {
+        if (cancelledConnection.current && event.target.closest('.react-flow__handle')) event.stopPropagation()
       }}
       onContextMenu={event => event.preventDefault()}
       onKeyDown={event => {
