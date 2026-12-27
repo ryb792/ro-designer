@@ -3,6 +3,11 @@ import { Vector3 } from 'three'
 const VERTICAL = new Vector3(0, 1, 0)
 const FRAME_FILL = 0.86
 
+export function assemblyPointerMode({ button, ctrlKey, metaKey, shiftKey }) {
+  if (button === 1 || (button === 0 && (shiftKey || ctrlKey || metaKey))) return 'camera'
+  return button === 0 ? 'primary' : 'ignore'
+}
+
 export function frameBox(bounds, camera, direction, minimumDistance) {
   const target = bounds.getCenter(new Vector3())
   const backward = direction.clone().normalize()

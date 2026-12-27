@@ -2,9 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Box3, PerspectiveCamera, Vector3 } from 'three'
 import { createAssemblyViewCamera } from '../src/assemblyCapture.js'
-import { frameBox } from '../src/view3d.js'
+import { assemblyPointerMode, frameBox } from '../src/view3d.js'
 
 const presets = [[0.78, 0.55, 1], [0, 1, 0.001], [0, 0, 1], [1, 0, 0]]
+
+test('camera drag gestures take priority over component selection and transforms', () => {
+  assert.equal(assemblyPointerMode({ button: 0 }), 'primary')
+  for (const modifier of ['shiftKey', 'ctrlKey', 'metaKey']) {
+    assert.equal(assemblyPointerMode({ button: 0, [modifier]: true }), 'camera')
+    assert.equal(assemblyPointerMode({ button: 2, [modifier]: true }), 'ignore')
+  }
+  assert.equal(assemblyPointerMode({ button: 1 }), 'camera')
+  assert.equal(assemblyPointerMode({ button: 2 }), 'ignore')
+})
 
 function assertFits(bounds, aspect, direction) {
   const camera = new PerspectiveCamera(39, aspect, 0.6, 100000)

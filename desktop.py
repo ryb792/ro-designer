@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import ctypes
 from ctypes import wintypes
+import json
 import logging
 import multiprocessing
 import os
@@ -52,9 +53,22 @@ def find_edge() -> Path:
     raise RuntimeError("未找到 Microsoft Edge，请安装 Edge 后重新打开 RO Designer。")
 
 
+def prepare_edge_profile(profile: Path):
+    """Seed the designer's temporary profile before Edge can read its preferences."""
+    preferences = profile / "Default" / "Preferences"
+    preferences.parent.mkdir(exist_ok=True)
+    try:
+        with preferences.open("x", encoding="utf-8") as file:
+            json.dump({"edge_mouse_gesture": {"enabled": False}}, file)
+    except FileExistsError:
+        # Do not overwrite a profile that Edge has already initialized.
+        pass
+
+
 async def open_edge(edge: Path, profile: Path, url: str):
     args = (str(edge), f"--app={url}", f"--user-data-dir={profile}", "--disable-background-mode",
-            "--no-first-run", "--no-default-browser-check")
+            "--no-first-run", "--no-default-browser-check",
+            "--disable-features=msEdgeMouseGestureSupported,msEdgeMouseGestureDefaultEnabled")
     # Prevent the child process from loading DLLs from PyInstaller's extract directory.
     extract_dir = getattr(sys, "_MEIPASS", None)
     if extract_dir:
@@ -191,8 +205,10 @@ def main() -> int:
                 server.run(sockets=[listener])
             else:
                 edge = find_edge()
-                with tempfile.TemporaryDirectory(prefix="edge-", dir=app_data, ignore_cleanup_errors=True) as profile:
-                    asyncio.run(run_desktop(server, listener, edge, Path(profile), url, navigation))
+                with tempfile.TemporaryDirectory(prefix="edge-", dir=app_data, ignore_cleanup_errors=True) as profile_dir:
+                    profile = Path(profile_dir)
+                    prepare_edge_profile(profile)
+                    asyncio.run(run_desktop(server, listener, edge, profile, url, navigation))
         return 0
     except Exception as exc:
         logging.exception("无法运行 RO Designer")

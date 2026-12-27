@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  Box3, BoxGeometry, Group, Mesh, MeshBasicMaterial, PerspectiveCamera,
+  Box3, BoxGeometry, Group, Mesh, MeshBasicMaterial, MOUSE, PerspectiveCamera,
   Raycaster, SRGBColorSpace, Vector2, Vector3, WebGLRenderer, Plane,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { clearGroup, createAssemblyWorld, disposeObject, populateAssemblyFurniture,
   populateAssemblyModels, populateAssemblyRoutes, VIEW_DIRECTIONS } from './assemblyScene.js'
-import { frameBox } from './view3d.js'
+import { assemblyPointerMode, frameBox } from './view3d.js'
 
 const radians = Math.PI / 180
 
@@ -38,6 +38,7 @@ export default function AssemblyViewport(props) {
     const world = createAssemblyWorld()
     const camera = new PerspectiveCamera(39, 1, 0.6, 18000)
     const orbit = new OrbitControls(camera, renderer.domElement)
+    orbit.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: null }
     orbit.minDistance = 30
     orbit.maxDistance = 11000
     orbit.zoomToCursor = true
@@ -53,6 +54,7 @@ export default function AssemblyViewport(props) {
     const groups = new Map()
     let bounds = null, keepFramed = true, fitting = false
     let frame = 0, startedAt = null, handledDrag = false
+    let cameraPointer = null
 
     function redraw() {
       frame = 0
@@ -128,12 +130,31 @@ export default function AssemblyViewport(props) {
       ray.setFromCamera(pointer, camera)
       return ray
     }
+    function preparePointer(event) {
+      const input = assemblyPointerMode(event)
+      if (input === 'ignore') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      } else if (input === 'camera' && cameraPointer === null && !gizmo.dragging) {
+        event.preventDefault()
+        cameraPointer = event.pointerId
+        startedAt = null
+        gizmo.enabled = false
+      }
+    }
+    function stopCameraPointer(event) {
+      if (cameraPointer !== event.pointerId) return false
+      cameraPointer = null
+      gizmo.enabled = true
+      return true
+    }
     function pointerDown(event) {
-      if (event.button !== 0) return
+      if (assemblyPointerMode(event) !== 'primary') return
       startedAt = [event.clientX, event.clientY]
       handledDrag = gizmo.dragging || !!gizmo.axis
     }
     function pointerUp(event) {
+      if (stopCameraPointer(event)) return
       if (!startedAt || event.button !== 0) return
       const movement = Math.hypot(event.clientX - startedAt[0], event.clientY - startedAt[1])
       startedAt = null
@@ -149,6 +170,11 @@ export default function AssemblyViewport(props) {
       }
       latest.current.onSelect(null)
     }
+    function cancelPointer(event) {
+      stopCameraPointer(event)
+      startedAt = null
+    }
+    function suppressContextMenu(event) { event.preventDefault() }
     function drop(event) {
       const type = event.dataTransfer.getData('application/ro-comp')
       if (!type) return
@@ -173,8 +199,12 @@ export default function AssemblyViewport(props) {
       setError('三维绘图上下文已丢失，请切换工作台后重新打开。')
     }
 
+    renderer.domElement.addEventListener('pointerdown', preparePointer, { capture: true })
     renderer.domElement.addEventListener('pointerdown', pointerDown)
     renderer.domElement.addEventListener('pointerup', pointerUp)
+    renderer.domElement.addEventListener('pointercancel', cancelPointer)
+    renderer.domElement.addEventListener('lostpointercapture', cancelPointer)
+    renderer.domElement.addEventListener('contextmenu', suppressContextMenu)
     renderer.domElement.addEventListener('webglcontextlost', onContextLost)
     element.addEventListener('dragover', dragOver)
     element.addEventListener('drop', drop)

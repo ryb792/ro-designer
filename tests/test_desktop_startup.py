@@ -1,8 +1,10 @@
 """Regression checks for first-launch HTTP readiness and the Edge handoff."""
 
 import asyncio
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -16,6 +18,25 @@ URL = "http://127.0.0.1:50000/"
 
 
 class DesktopStartupTests(unittest.IsolatedAsyncioTestCase):
+    def test_app_profile_seeds_disabled_gestures_without_overwriting_preferences(self):
+        with TemporaryDirectory() as directory:
+            profile = Path(directory)
+            preferences = profile / "Default" / "Preferences"
+            desktop.prepare_edge_profile(profile)
+            self.assertIs(json.loads(preferences.read_text(encoding="utf-8"))["edge_mouse_gesture"]["enabled"], False)
+            existing = '{"another_preference": true}'
+            preferences.write_text(existing, encoding="utf-8")
+            desktop.prepare_edge_profile(profile)
+            self.assertEqual(preferences.read_text(encoding="utf-8"), existing)
+
+    async def test_launch_disables_edge_mouse_gesture_features_for_app_profile(self):
+        with patch.object(desktop.asyncio, "create_subprocess_exec", new_callable=AsyncMock) as launch:
+            await desktop.open_edge(Path("msedge.exe"), PROFILE, URL)
+        launch.assert_awaited_once()
+        args = launch.await_args.args
+        self.assertIn(f"--user-data-dir={PROFILE}", args)
+        self.assertIn("--disable-features=msEdgeMouseGestureSupported,msEdgeMouseGestureDefaultEnabled", args)
+
     async def test_service_must_answer_http_before_it_is_ready(self):
         keep_serving = asyncio.create_task(asyncio.sleep(60))
         try:

@@ -16,6 +16,7 @@ import DynamicSimulation from './DynamicSimulation.jsx'
 import SimulationHistory from './SimulationHistory.jsx'
 import { newSimulationRun, restoreSimulationRuns, sameSimulationGraph } from './simulationHistory.js'
 import Bom, { partsList } from './Bom.jsx'
+import { isEditorField, shortcutFor } from './shortcuts.js'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -74,7 +75,13 @@ function tidy(project) {
 }
 
 const decimal = value => Math.round(value * 1000) / 1000
-const controls = [['select', '选择'], ['move', '移动'], ['rotate', '旋转'], ['connect', '接管']]
+const controls = [['select', '选择', 'Escape'], ['move', '移动', 'M'], ['rotate', '旋转', 'R'], ['connect', '接管', 'C']]
+
+function clearSchematicSelection(project) {
+  if (!project.nodes.some(node => node.selected) && !project.edges.some(edge => edge.selected)) return project
+  return { ...project, nodes: project.nodes.map(node => node.selected ? { ...node, selected: false } : node),
+    edges: project.edges.map(edge => edge.selected ? { ...edge, selected: false } : edge) }
+}
 
 export default function App() {
   const [lib, setLib] = useState(null)
@@ -154,7 +161,7 @@ export default function App() {
   function restore(from, to) {
     if (!from.current.length) return
     to.current.push(projectRef.current)
-    updateProject(from.current.pop())
+    updateProject(clearSchematicSelection(from.current.pop()))
     setSelection(null)
     setFirstPort(null)
     setWorkPoint(null)
@@ -276,14 +283,18 @@ export default function App() {
     const id = `n-${crypto.randomUUID()}`
     const placementSource = duplicate && assembly.placements[duplicate.id]
     const params = duplicate ? { ...duplicate.data.params } : Object.fromEntries(definition.params.map(param => [param.key, param.default]))
-    const node = { id, type: 'comp', position: position2d || { x: 100 + 18 * (nodes.length % 10), y: 145 + 18 * (nodes.length % 8) },
+    const node = { id, type: 'comp', selected: layout === '2d',
+      position: position2d || { x: 100 + 18 * (nodes.length % 10), y: 145 + 18 * (nodes.length % 8) },
       data: { compId: type, params, compDef: definition } }
     const value = placementSource ? { ...structuredClone(placementSource), name: '', position: placementSource.position.map((axis, index) => axis + (index === 0 ? 35 : 0)) }
       : { position: (position3d || suggestPlacement(type, params, assembly.cabinet, scene.items)).map(axis => snap ? Math.round(axis / 5) * 5 : decimal(axis)),
         rotation: [0, 0, 0], dimensions: {}, name: '', mount: type === 'faucet' ? 'countertop' : 'free' }
-    commit(before => ({ ...before, nodes: [...before.nodes, node], assembly: { ...before.assembly,
-      placements: { ...before.assembly.placements, [id]: value },
-    } }))
+    commit(before => {
+      const base = layout === '2d' ? clearSchematicSelection(before) : before
+      return { ...base, nodes: [...base.nodes, node], assembly: { ...base.assembly,
+        placements: { ...base.assembly.placements, [id]: value },
+      } }
+    })
     select({ kind: 'component', id })
     if (layout === '3d') changeMode('move')
   }
@@ -367,21 +378,35 @@ export default function App() {
   }
 
   function deleteSelected() {
-    if (selection?.kind === 'tube') {
-      commit(before => {
-        const tubes = { ...before.assembly.tubes }
-        delete tubes[selection.id]
-        return { ...before, edges: before.edges.filter(edge => edge.id !== selection.id), assembly: { ...before.assembly, tubes } }
-      })
-    } else {
-      const ids = new Set(layout === '2d' ? nodes.filter(node => node.selected).map(node => node.id) : [])
-      if (selectedNode) ids.add(selectedNode.id)
-      if (!ids.size) return
-      commit(before => ({ ...before, nodes: before.nodes.filter(node => !ids.has(node.id)) }))
-    }
+    const selectedNodes = new Set(layout === '2d' ? nodes.filter(node => node.selected).map(node => node.id) : [])
+    const selectedEdges = new Set(layout === '2d' ? edges.filter(edge => edge.selected).map(edge => edge.id) : [])
+    if (selectedNode && (layout === '3d' || (!selectedNodes.size && !selectedEdges.size))) selectedNodes.add(selectedNode.id)
+    if (selection?.kind === 'tube') selectedEdges.add(selection.id)
+    if (!selectedNodes.size && !selectedEdges.size) return
+    commit(before => ({ ...before, nodes: before.nodes.filter(node => !selectedNodes.has(node.id)),
+      edges: before.edges.filter(edge => !selectedEdges.has(edge.id)),
+      assembly: { ...before.assembly, tubes: Object.fromEntries(Object.entries(before.assembly.tubes)
+        .filter(([id]) => !selectedEdges.has(id))) },
+    }))
     setSelection(null)
     setWorkPoint(null)
     setFirstPort(null)
+  }
+
+  function cancelSelection() {
+    changeMode('select')
+    select(null)
+    const cleared = clearSchematicSelection(projectRef.current)
+    if (cleared !== projectRef.current) updateProject(cleared)
+  }
+
+  function locateComponent(id) {
+    if (!nodes.some(node => node.id === id)) return
+    if (layout === '2d') {
+      const base = clearSchematicSelection(projectRef.current)
+      updateProject({ ...base, nodes: base.nodes.map(node => node.id === id ? { ...node, selected: true } : node) })
+    }
+    select({ kind: 'component', id })
   }
 
   function resetProject(next, runs = []) {
@@ -612,20 +637,22 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event) {
-      if (exportOpen) return
-      const mod = event.ctrlKey || event.metaKey
-      const key = event.key.toLowerCase()
-      if (mod && key === 's') { event.preventDefault(); doSave(); return }
-      if (event.target instanceof HTMLElement && event.target.closest('input,select,textarea,[contenteditable=true]')) return
-      if (mod && key === 'z') { event.preventDefault(); event.shiftKey ? restore(future, past) : restore(past, future); return }
-      if (mod && key === 'y') { event.preventDefault(); restore(future, past); return }
-      if (mod && key === 'd') { event.preventDefault(); duplicateSelected(); return }
-      if (key === 'escape') { changeMode('select'); select(null); return }
-      if (key === 'delete' || key === 'backspace') { event.preventDefault(); deleteSelected(); return }
-      if (layout === '3d' && !mod && !event.altKey) {
-        if (key === 'm') changeMode('move')
-        if (key === 'r') changeMode('rotate')
-        if (key === 'c') changeMode('connect')
+      const action = shortcutFor(event, { layout, dialogOpen: exportOpen, ready: Boolean(lib) })
+      if (!action) return
+      event.preventDefault()
+      switch (action) {
+        case 'save':
+          if (isEditorField(document.activeElement)) document.activeElement.blur()
+          doSave()
+          break
+        case 'undo': restore(past, future); break
+        case 'redo': restore(future, past); break
+        case 'duplicate':
+          if (layout !== '2d' || selectedNode?.selected) duplicateSelected()
+          break
+        case 'cancel': cancelSelection(); break
+        case 'delete': deleteSelected(); break
+        case 'move': case 'rotate': case 'connect': changeMode(action); break
       }
     }
     window.addEventListener('keydown', onKey)
@@ -667,7 +694,8 @@ export default function App() {
         }} />
         <input className="scheme-input" aria-label="方案名称" placeholder="方案名称"
           value={schemeName} onChange={event => { setSchemeName(event.target.value); setSaveNote('') }} />
-        <button type="button" className="cad-primary" onClick={doSave} title="保存方案 (Ctrl+S)">保存</button>
+        <button type="button" className="cad-primary" onClick={doSave} title="保存方案 (Ctrl+S)"
+          aria-keyshortcuts="Control+S Meta+S">保存</button>
         <span className="save-status" role="status">{saveNote}</span>
       </div>
       <div className="cad-project-actions cad-file-tools">
@@ -684,16 +712,20 @@ export default function App() {
             {[['3d', '三维装配'], ['2d', '原理图']].map(([kind, label]) => <button key={kind} type="button"
               className={layout === kind ? 'active' : ''} onClick={() => {
                 activeLayout.current = kind
-                setLayout(kind); setTab('params'); select(null); setResult(null)
+                setLayout(kind); setTab('params'); cancelSelection(); setResult(null)
               }}>{label}</button>)}
           </div>
           <div className="cad-tools" aria-label="编辑历史">
-            <button type="button" title="撤销 Ctrl+Z" aria-label="撤销" disabled={!past.current.length} onClick={() => restore(past, future)}>↶</button>
-            <button type="button" title="重做 Ctrl+Y" aria-label="重做" disabled={!future.current.length} onClick={() => restore(future, past)}>↷</button>
+            <button type="button" title="撤销 (Ctrl+Z)" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z"
+              disabled={!past.current.length} onClick={() => restore(past, future)}>↶</button>
+            <button type="button" title="重做 (Ctrl+Y 或 Ctrl+Shift+Z)" aria-label="重做"
+              aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Y Meta+Shift+Z"
+              disabled={!future.current.length} onClick={() => restore(future, past)}>↷</button>
           </div>
           {layout === '3d' && <>
             <div className="cad-tools" aria-label="装配工具">
-              {controls.map(([name, label]) => <button key={name} type="button" className={mode === name ? 'active' : ''}
+              {controls.map(([name, label, key]) => <button key={name} type="button" className={mode === name ? 'active' : ''}
+                title={`${label} (${key})`} aria-keyshortcuts={key}
                 onClick={() => changeMode(name)}>{label}</button>)}
             </div>
             <label className="cad-option"><input type="checkbox" checked={snap} onChange={event => setSnap(event.target.checked)} />吸附 5 mm</label>
@@ -706,7 +738,7 @@ export default function App() {
           <div className="canvas-wrap"><ReactFlowProvider><Canvas
             nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
             onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
-            result={result} showResult onDeleteNodes={pushHistory} />
+            result={result} showResult />
           </ReactFlowProvider></div>
         </> : <AssemblyViewport
           scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}
@@ -721,9 +753,9 @@ export default function App() {
             })
           }} />}
         <footer className="cad-status">
-          <span>{layout === '2d' ? '原理图' : mode === 'connect'
+          <span>{layout === '2d' ? '左键框选 · 中键或空格+左键拖动平移' : mode === 'connect'
             ? firstPort ? `已选 ${scene.byId[firstPort.componentId]?.label} · ${firstPort.label}，请选择另一端口` : '依次点两个接口，自动布管'
-            : '拖动空白处旋转 · 右键拖动平移 · 滚轮缩放'}</span>
+            : '左键拖动旋转 · 中键或 Shift+左键拖动平移 · 滚轮缩放'}</span>
           {layout === '3d' && <button type="button" className={scene.diagnostics.length ? 'warn' : ''} onClick={() => setTab('checks')}>
             {nodes.length} 个元件 · {tubeCount} 根水管 · {status}
           </button>}
@@ -764,7 +796,7 @@ export default function App() {
             <DynamicSimulation graph={analysisGraph} lib={lib} mode={dynamicMode} busy={dynamicBusy}
               onRun={runDynamic} onCancel={stopDynamic} result={selectedDynamic?.result ?? dynamicRun?.data}
               resultGraph={selectedDynamic?.graph ?? dynamicRun?.input} resultConfig={selectedDynamic?.config}
-              onLocate={id => nodes.some(node => node.id === id) && select({ kind: 'component', id })} />
+              onLocate={locateComponent} />
           </div>
         </div>
       </aside>

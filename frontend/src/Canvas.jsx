@@ -1,4 +1,4 @@
-import React, { memo } from 'react'
+import React, { memo, useEffect, useState } from 'react'
 import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMode,
          useReactFlow, applyNodeChanges, applyEdgeChanges } from 'reactflow'
 import { CompArt } from './art.jsx'
@@ -174,7 +174,19 @@ const CompNode = memo(function CompNode({ data, selected }) {
 const nodeTypes = { comp: CompNode }
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
-                                 onSelect, result, showResult, onDeleteNodes }) {  const { screenToFlowPosition } = useReactFlow()
+                                 onSelect, result, showResult }) {
+  const { screenToFlowPosition } = useReactFlow()
+  const [spacePan, setSpacePan] = useState(false)
+
+  useEffect(() => {
+    const stop = event => { if (event.type === 'blur' || event.code === 'Space') setSpacePan(false) }
+    window.addEventListener('keyup', stop)
+    window.addEventListener('blur', stop)
+    return () => {
+      window.removeEventListener('keyup', stop)
+      window.removeEventListener('blur', stop)
+    }
+  }, [])
 
   // 渲染层合并仿真结果：压力（元件端口所在 junction）、流量（元件路径合计）、TDS
   function decorate(node) {
@@ -201,14 +213,8 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
     <ReactFlow
       nodes={nodes.map(decorate)}
       edges={edges}
-      onNodesChange={(chs) => {
-        if (chs.some(c => c.type === 'remove')) onDeleteNodes?.()
-        setNodes(nds => applyNodeChanges(chs, nds))
-      }}
-      onEdgesChange={(chs) => {
-        if (chs.some(c => c.type === 'remove')) onDeleteNodes?.()
-        setEdges(eds => applyEdgeChanges(chs, eds))
-      }}
+      onNodesChange={changes => setNodes(items => applyNodeChanges(changes, items))}
+      onEdgesChange={changes => setEdges(items => applyEdgeChanges(changes, items))}
       onConnect={onConnect}
       onDrop={(ev) => {
         ev.preventDefault()
@@ -219,11 +225,29 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       }}
       onDragOver={(ev) => { ev.preventDefault(); ev.dataTransfer.dropEffect = 'move' }}
       onNodeClick={(_, node) => onSelect(node.id)}
+      onEdgeClick={() => onSelect(null)}
       onPaneClick={() => onSelect(null)}
-      // 框选多选：空白处左键拖拽画选框（部分相交即选中）；中/右键或按住空格+左键平移画布
-      selectionOnDrag={true}
-      panOnDrag={[1, 2]}
-      panActivationKeyCode="Space"
+      tabIndex={0}
+      aria-label="水路与电路原理图"
+      onPointerDownCapture={event => {
+        if (event.button !== 2 && event.target.closest('.react-flow__pane')
+          && !event.target.closest('button, input, select, textarea, a')) {
+          event.currentTarget.focus({ preventScroll: true })
+        }
+      }}
+      onContextMenu={event => event.preventDefault()}
+      onKeyDown={event => {
+        if (event.code !== 'Space' || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
+          || event.ctrlKey || event.metaKey || event.target !== event.currentTarget) return
+        event.preventDefault()
+        setSpacePan(true)
+      }}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSpacePan(false) }}
+      selectionOnDrag={!spacePan}
+      panOnDrag={spacePan || [1]}
+      panActivationKeyCode={null}
+      selectionKeyCode={null}
+      zoomActivationKeyCode={null}
       selectionMode={SelectionMode.Partial}
       selectionBoxClass="selbox"
       nodeTypes={nodeTypes}
@@ -234,7 +258,7 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       fitView
       fitViewOptions={{ padding: 0.12, maxZoom: 0.85 }}
       proOptions={{ hideAttribution: true }}
-      deleteKeyCode={['Delete', 'Backspace']}
+      deleteKeyCode={null}
       minZoom={0.3}
       maxZoom={2.5}
     >
