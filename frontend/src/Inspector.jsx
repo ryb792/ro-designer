@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { CompIcon } from './icons.jsx'
+import ElectricControlRules from './ElectricControlRules.jsx'
+import TerminalLimits from './TerminalLimits.jsx'
 
 function Field({ def, value, onChange }) {
   if (def.options) {
@@ -69,17 +71,20 @@ function NumericParam({ def, value, onChange }) {
     onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
 }
 
-export function ParameterFields({ compDef, params, onChange }) {
+export function ParameterFields({ compDef, params, onChange, controlContext }) {
   const profile = params.model_ref
   return <>
     {profile?.model && <p className="cad-muted">已选型号 {profile.manufacturer} {profile.model} · {profile.version}</p>}
     {compDef.params.map(def => <Field key={def.key} def={def}
       value={params[def.key] === '' ? def.default : params[def.key] ?? def.default}
       onChange={value => onChange(def.key, value)} />)}
+    <ElectricControlRules key={controlContext?.nodeId} componentId={compDef.id} rules={params.control_rules}
+      context={controlContext} onChange={rules => onChange('control_rules', rules)} />
+    <TerminalLimits compDef={compDef} params={params} onChange={onChange} usage={controlContext?.terminalUsage} />
   </>
 }
 
-export default function Inspector({ compDef, params, onChange, onDelete, onDuplicate }) {
+export default function Inspector({ compDef, params, onChange, onDelete, onDuplicate, controlContext }) {
   if (!compDef) {
     return (
       <div className="inspector empty">
@@ -97,10 +102,10 @@ export default function Inspector({ compDef, params, onChange, onDelete, onDupli
           {compDef.desc && <div className="insp-desc">{compDef.desc}</div>}
         </div>
       </div>
-      <ParameterFields compDef={compDef} params={params} onChange={onChange} />
+      <ParameterFields compDef={compDef} params={params} onChange={onChange} controlContext={controlContext} />
       {compDef.bom && (
         <div className="bom-note">
-          <b>BOM：</b>{compDef.bom.item} · 约 ¥{compDef.bom.unit_price}
+          <b>材料：</b>{compDef.bom.item}{compDef.bom.unit_price != null && ` · 约 ¥${compDef.bom.unit_price}`}
           {compDef.bom.note && <div className="muted">{compDef.bom.note}</div>}
           <div className="muted">来源：{compDef.bom.source}</div>
         </div>

@@ -204,6 +204,24 @@ function electrical(model, type) {
     }
     return
   }
+  if (type === 'programmable_relay') {
+    boxFraction('black', [1, 0.18, 1], [0, 0.09, 0])
+    boxFraction('navy', [0.94, 0.82, 0.92], [0, 0.59, 0])
+    boxFraction('dark', [0.61, 0.02, 0.56], [-0.06, 0.992, -0.07])
+    boxFraction('teal', [0.40, 0.025, 0.27], [-0.09, 0.997, -0.07])
+    for (const x of [-0.20, -0.05, 0.10]) boxFraction('pale', [0.07, 0.03, 0.11], [x, 0.996, 0.29])
+    return
+  }
+  if (type === 'terminal_block') {
+    boxFraction('black', [1, 0.18, 1], [0, 0.09, 0])
+    for (const x of [-0.26, 0.26]) {
+      boxFraction(x < 0 ? 'blue' : 'dark', [0.46, 0.82, 0.98], [x, 0.59, 0])
+      for (const z of [-0.3, 0, 0.3]) {
+        round('steel', d * 0.061, [w * x, h * 0.95, d * z], [w * x, h, d * z], 10)
+      }
+    }
+    return
+  }
   boxFraction('black', [1, 0.22, 1], [0, 0.11, 0])
   boxFraction('blue', [0.88, 0.78, 0.90], [0, 0.61, 0])
   boxFraction('white', [0.62, 0.02, 0.42], [-0.08, 0.995, 0])
@@ -387,6 +405,8 @@ function buildBody(type, model, spec) {
     case 'bracket': return plate(model)
     case 'controller':
     case 'power':
+    case 'programmable_relay':
+    case 'terminal_block':
     case 'relay': return electrical(model, type)
     case 'elbow':
     case 'tee':

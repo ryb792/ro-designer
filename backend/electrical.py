@@ -1,0 +1,242 @@
+"""Low-voltage control by terminal continuity and isolated dry contacts."""
+
+from dataclasses import dataclass
+
+from hydraulic_models import number
+
+
+LOAD_CURRENT_A = {'pump': 1.5, 'solenoid_inlet': 0.3, 'flush_kit': 0.3, 'flush_valve_2way': 0.3}
+BOARD_MODES = {
+    'make_water': ('o_pump', 'o_inlet'),
+    'flushing': ('o_pump', 'o_inlet', 'o_flush'),
+    'pure_flush': ('o_flush',),
+    'standby': (),
+}
+BOARD_OUTPUTS = ('o_pump', 'o_inlet', 'o_flush')
+SWITCH_TYPES = ('high_switch', 'low_switch')
+RELAY_TYPES = ('relay', 'programmable_relay')
+TIMER_TOL_S = 1e-7
+MAX_DELAY_S = 86400
+
+
+class Nets:
+    def __init__(self, connections, sources):
+        self.parents = {}
+        for a, b in connections:
+            self.parents[self.root(a)] = self.root(b)
+        self.source_at = {}
+        self.shorted = set()
+        for source in sources:
+            plus, minus = self.root((source, 'e_plus')), self.root((source, 'e_minus'))
+            if plus == minus:
+                self.shorted.add(source)
+            else:
+                self.source_at.setdefault((plus, minus), source)
+
+    def root(self, terminal):
+        while self.parents.get(terminal, terminal) != terminal:
+            parent = self.parents[terminal]
+            self.parents[terminal] = self.parents.get(parent, parent)
+            terminal = self.parents[terminal]
+        return terminal
+
+    def source(self, node, plus, minus):
+        return self.source_at.get((self.root((node, plus)), self.root((node, minus))))
+
+
+@dataclass(frozen=True)
+class Rule:
+    source: str
+    component_id: str | None = None
+    delay_s: float = 0.0
+
+
+def _rules(elements, warnings):
+    rules = {}
+    for nid, (kind, params) in elements.items():
+        if kind == 'controller':
+            outputs, default = BOARD_OUTPUTS, 'mode'
+        elif kind == 'programmable_relay':
+            outputs, default = ('contact',), 'input'
+        else:
+            continue
+        raw = params.get('control_rules', {})
+        if not isinstance(raw, dict):
+            warnings.add(f'元件 {nid} 的控制规则格式无效，输出已关闭')
+            rules[nid] = {output: Rule('off') for output in outputs}
+            continue
+        rules[nid] = {}
+        for output in outputs:
+            config = raw.get(output, {'source': default})
+            rule = _read_rule(config, default, nid, elements)
+            if rule is None:
+                warnings.add(f'元件 {nid} 的 {output} 规则无效或引用的触点不存在，输出已关闭')
+            rules[nid][output] = rule or Rule('off')
+    return rules
+
+
+def _read_rule(config, default, nid, elements):
+    if not isinstance(config, dict):
+        return None
+    source = config.get('source', default)
+    delay = config.get('delay_s', 0)
+    target = config.get('component_id')
+    if source not in (default, 'always', 'contact', 'off') or not number(delay) or not 0 <= delay <= MAX_DELAY_S:
+        return None
+    if source == 'contact':
+        if not isinstance(target, str) or target == nid or target not in elements:
+            return None
+        if elements[target][0] not in SWITCH_TYPES + RELAY_TYPES:
+            return None
+    return Rule(source, target if source == 'contact' else None, float(delay))
+
+
+def _trigger(rule, mode_active, input_active, contacts):
+    if rule.source == 'contact':
+        return contacts.get(rule.component_id, False)
+    return {'always': True, 'mode': mode_active, 'input': input_active, 'off': False}[rule.source]
+
+
+def _timed_state(rule, condition, key, time_s, previous, started):
+    due = None
+    if condition and time_s is not None and rule.delay_s > TIMER_TOL_S:
+        since = previous.get(key, time_s)
+        started[key] = since
+        deadline = since + rule.delay_s
+        if deadline > time_s + TIMER_TOL_S:
+            due = deadline
+    return {'condition': condition, 'energized': condition and due is None, 'delay_s': rule.delay_s, 'due_s': due}
+
+
+def _active_connections(outputs, relays):
+    for nid, group, sid in outputs:
+        yield (nid, f'{group}_p'), (sid, 'e_plus')
+        yield (nid, f'{group}_m'), (sid, 'e_minus')
+    for nid in relays:
+        yield (nid, 'com'), (nid, 'no')
+
+
+def _evaluate(elements, nets, rules, contacts, time_s, previous):
+    outputs, relays, states, started = [], [], {}, {}
+    for nid, (kind, params) in elements.items():
+        if kind == 'relay':
+            if nets.source(nid, 'c_plus', 'c_minus') is not None:
+                relays.append(nid)
+            continue
+        if nid not in rules:
+            continue
+        supply = nets.source(nid, 'dc_plus', 'dc_minus')
+        action = params.get('action', 'make_water')
+        preset = BOARD_MODES.get(action, ()) if isinstance(action, str) else ()
+        board = kind == 'controller'
+        input_active = not board and nets.source(nid, 'i_plus', 'i_minus') is not None
+        states[nid] = {}
+        for output, rule in rules[nid].items():
+            enabled = supply is not None and (not board or action != 'standby')
+            condition = enabled and _trigger(rule, output in preset, input_active, contacts)
+            state = states[nid][output] = _timed_state(rule, condition, (nid, output), time_s, previous, started)
+            if state['energized']:
+                if board:
+                    outputs.append((nid, output, supply))
+                else:
+                    relays.append(nid)
+    return tuple(outputs), tuple(relays), states, started
+
+
+def _electrical_connections(elements, edges, ports, switches):
+    wires = []
+    for edge in edges:
+        a = edge.get('from_node'), edge.get('from_port')
+        b = edge.get('to_node'), edge.get('to_port')
+        if a[1] in ports.get(a[0], ()) and b[1] in ports.get(b[0], ()):
+            wires.append((a, b))
+    internal = [((nid, 'e1'), (nid, 'e2')) for nid, closed in switches.items() if closed]
+    for nid, (kind, _) in elements.items():
+        if kind == 'terminal_block':
+            for row in ('a', 'b'):
+                internal.extend(((nid, f'{row}1'), (nid, f'{row}{index}')) for index in (2, 3))
+    return wires, internal
+
+
+def _load_results(elements, connected, nets, names):
+    loads, load_state = [], {}
+    for nid, (kind, params) in elements.items():
+        if kind not in LOAD_CURRENT_A:
+            continue
+        wired = (nid, 'e_plus') in connected or (nid, 'e_minus') in connected
+        source = nets.source(nid, 'e_plus', 'e_minus') if wired else None
+        rating = params.get('current_a', LOAD_CURRENT_A[kind])
+        rating = rating if number(rating) and rating >= 0 else LOAD_CURRENT_A[kind]
+        powered = source is not None
+        loads.append({'id': nid, 'comp_id': kind, 'name': names[kind], 'wired': wired,
+                      'powered': powered, 'current_a': round(rating, 2) if powered else 0.0,
+                      'rated_a': round(rating, 2)})
+        if wired:
+            load_state[kind] = powered or bool(load_state.get(kind))
+        else:
+            load_state.setdefault(kind, None)
+    return loads, load_state
+
+
+def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
+    """Resolve ideal DC paths. Times are evaluated against immutable event history.
+
+    Omitting time_s asks for the settled state after true conditions have held
+    for their configured delay. Timer history is only committed by dynamics.
+    """
+    definitions = {entry['id']: entry for entry in lib['components']}
+    elements, ports = {}, {}
+    for node in graph.get('nodes', []):
+        kind = node.get('component_id') or node.get('type')
+        definition = definitions.get(kind, {})
+        terminal_ids = {port['id'] for port in definition.get('ports', []) if port.get('elec')}
+        if terminal_ids:
+            nid = node['id']
+            ports[nid] = terminal_ids
+            defaults = {param['key']: param.get('default') for param in definition.get('params', [])}
+            elements[nid] = kind, {**defaults, **(node.get('params') or {})}
+    switches = {nid: bool(contacts.get(nid, params.get('contact_now') != 'open'))
+                for nid, (kind, params) in elements.items() if kind in SWITCH_TYPES}
+    wires, internal = _electrical_connections(elements, graph.get('edges', []), ports, switches)
+    fixed_connections = [*wires, *internal]
+    sources = [nid for nid, (kind, _) in elements.items() if kind == 'power']
+    relay_ids = [nid for nid, (kind, _) in elements.items() if kind in RELAY_TYPES]
+    warnings, shorted = set(), set()
+    rules = _rules(elements, warnings)
+    previous = timer_started or {}
+    outputs, relays = (), ()
+    seen = set()
+    for _ in range(sum(map(len, rules.values())) + len(relay_ids) + 2):
+        nets = Nets([*fixed_connections, *_active_connections(outputs, relays)], sources)
+        shorted.update(nets.shorted)
+        observed_contacts = {**switches, **dict.fromkeys(relays, True)}
+        next_outputs, next_relays, states, started = _evaluate(elements, nets, rules, observed_contacts, time_s, previous)
+        if (next_outputs, next_relays) == (outputs, relays):
+            break
+        if (next_outputs, next_relays) in seen:
+            break
+        seen.add((next_outputs, next_relays))
+        outputs, relays = next_outputs, next_relays
+    else:
+        # Loop budget was reached without convergence.
+        next_outputs, next_relays = None, None
+    if (next_outputs, next_relays) != (outputs, relays):
+        warnings.add('电路控制回路没有稳定状态，控制输出及继电器触点已关闭。请检查自锁与反馈接线')
+        outputs, relays, started = (), (), {}
+        nets = Nets(fixed_connections, sources)
+        states = {nid: {name: {'condition': False, 'energized': False, 'delay_s': rule.delay_s, 'due_s': None}
+                        for name, rule in channels.items()} for nid, channels in rules.items()}
+    warnings.update(f'电源 {nid} 的正负端在同一电气节点（短接），该电源不参与驱动' for nid in shorted)
+    connected = {terminal for wire in wires for terminal in wire}
+    loads, load_state = _load_results(elements, connected, nets, {kind: value['name'] for kind, value in definitions.items()})
+    controller = {nid: {'input': nets.source(nid, 'dc_plus', 'dc_minus') is not None,
+                        'action': params.get('action', 'make_water'),
+                        'outputs_on': [output for owner, output, _ in outputs if owner == nid]}
+                  for nid, (kind, params) in elements.items() if kind == 'controller'}
+    pending = [state['due_s'] for rules_at in states.values() for state in rules_at.values() if state['due_s'] is not None]
+    capacity = [params.get('max_a', 2.0) for kind, params in elements.values() if kind == 'power']
+    return {'loads': loads, 'load_state': load_state, 'relay_closed': {nid: nid in relays for nid in relay_ids},
+            'controller': controller, 'sources': sources, 'rule_states': states, 'warnings': sorted(warnings),
+            'timer_started': started, 'next_timer_s': min(pending, default=None),
+            'total_current_a': round(sum(load['current_a'] for load in loads), 2),
+            'supply_max_a': max((x if number(x) and x >= 0 else 2.0 for x in capacity), default=None)}

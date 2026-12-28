@@ -4,6 +4,7 @@ import {
   EVENT_LABELS, eventStateText, FLOW_COLUMNS, newDynamicEvent, PHASE_LABELS, STATUS_LABELS, TOTAL_COLUMNS,
   QUALITY_NUMERIC_SETTINGS, QUALITY_TOTAL_COLUMNS, qualityFlushTarget, qualityScenario,
 } from './dynamicSimulation.js'
+import { CONTROL_OUTPUT_LABELS, controlRuleEntries } from './electricalControl.js'
 import './dynamicSimulation.css'
 
 const format = (value, digits = 3) => value == null ? '—' : Number(value.toFixed(digits)).toLocaleString('zh-CN')
@@ -148,13 +149,25 @@ function TimeChart({ label, samples, duration, series, timeIndex, unit }) {
 function controlSeries(samples, labels) {
   const groups = [
     ['pumps', '泵', ['停止', '运行'], '#3559a6'], ['valves', '阀门', ['关闭', '开启'], '#0d795a'],
-    ['switches', '触点', ['断开', '闭合'], '#8053a5'],
+    ['switches', '触点', ['断开', '闭合'], '#8053a5'], ['relay_closed', '继电器', ['断开', '闭合'], '#a65b24'],
   ]
-  return groups.flatMap(([field, type, states, color]) => [...new Set(samples.flatMap(row => Object.keys(row[field] || {})))].map(id => ({
+  const series = groups.flatMap(([field, type, states, color]) => [...new Set(samples.flatMap(row => Object.keys(row[field] || {})))].map(id => ({
     key: `${field}-${id}`, label: `${type} · ${labels.get(id) || id}`, color, states, step: true,
     value: row => asStep(field === 'switches' ? row[field]?.[id]?.contact : row[field]?.[id]),
     sense: field === 'switches' ? row => row[field]?.[id]?.pressure_bar : null,
   })))
+  const rules = new Map()
+  for (const row of samples) for (const { id, output } of controlRuleEntries(row.control_rules)) {
+    const key = JSON.stringify([id, output])
+    if (rules.has(key)) continue
+    const getState = sample => sample.control_rules?.[id]?.[output]
+    rules.set(key, {
+      key, label: `${CONTROL_OUTPUT_LABELS[output] || output} · ${labels.get(id) || id}`,
+      color: '#87501d', states: ['未动作', '已动作'], step: true,
+      value: sample => asStep(getState(sample)?.energized), due: sample => getState(sample)?.due_s,
+    })
+  }
+  return [...series, ...rules.values()]
 }
 
 function nearestSample(samples, seconds) {
@@ -176,6 +189,7 @@ function Timeline({ samples, events, labels, onLocate }) {
   const selectedEvent = eventIndex === '' ? null : events[Number(eventIndex)]
   const controls = useMemo(() => controlSeries(samples, labels), [samples, labels])
   const activeControl = controls.find(item => item.key === control) || controls[0]
+  const deadline = current && activeControl?.due?.(current)
   const flushes = [...new Set(samples.flatMap(row => Object.keys(row.flush_source_tds_ppm || {})))].map(id => ({
     label: `冲洗源 · ${labels.get(id) || id}`, color: '#89681d', value: row => row.flush_source_tds_ppm?.[id],
   }))
@@ -243,6 +257,7 @@ function Timeline({ samples, events, labels, onLocate }) {
         {controls.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
       </select>
     </label>}
+    {Number.isFinite(deadline) && <p className="dynamic-context">延时中，预计于 {timeLabel(deadline)} 动作。</p>}
     {charts.map(chart => <TimeChart key={chart.label} {...chart} samples={samples} duration={duration} timeIndex={timeIndex} />)}
     {activeControl && <TimeChart label="运行状态" samples={samples} duration={duration} timeIndex={timeIndex} unit="step"
       series={[activeControl]} />}

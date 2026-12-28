@@ -180,9 +180,12 @@ export function populateAssemblyRoutes(group, scene, { selection, showWires } = 
     mesh.userData.selection = { kind: 'tube', id: route.edge.id }
     group.add(mesh)
   }
-  if (showWires) for (const { start, end } of scene.wires) {
-    group.add(lines([start.position, end.position], {
-      color: '#c48321', dashSize: 3, gapSize: 4, transparent: true, opacity: 0.78,
-    }))
+  if (showWires) for (const wire of scene.wires) {
+    const active = selection?.kind === 'wire' && selection.id === wire.edge.id
+    const line = lines(wire.points, {
+      color: active ? '#0073d4' : '#c48321', dashSize: 3, gapSize: 4, transparent: !active, opacity: active ? 1 : 0.78,
+    })
+    line.userData.selection = { kind: 'wire', id: wire.edge.id }
+    group.add(line)
   }
 }

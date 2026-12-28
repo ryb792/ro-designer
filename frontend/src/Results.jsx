@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { simulate } from './api.js'
+import { CONTROL_OUTPUT_LABELS, controlRuleEntries } from './electricalControl.js'
 import { measuredFlow, measurementDifference } from './measurements.js'
 
 // ---------- 工况快捷 ----------
@@ -208,9 +209,15 @@ function Difference({ value, unit }) {
 }
 
 // ---------- 控制逻辑面板 ----------
-function ControlPanel({ control }) {
+function ControlPanel({ control, graph, lib }) {
   if (!control) return <p className="muted">无控制数据。</p>
   const modeText = { circuit: '🔌 电路控制模式', manual: '🖐 手动模式（未接入电路）' }[control.mode] || control.mode
+  const outputs = controlRuleEntries(control.rule_states)
+  const componentLabel = id => {
+    const node = graph.nodes.find(item => item.id === id)
+    const name = lib.components.find(item => item.id === node?.component_id)?.name || '元件'
+    return graph.assembly?.placements?.[id]?.name || `${name} · ${id.slice(-6)}`
+  }
   return (
     <div className="control-panel">
       <div className="mode-badge">{modeText}</div>
@@ -249,6 +256,17 @@ function ControlPanel({ control }) {
           {control.capacity.ok ? ' ✓' : ' ✗ 超载——实际会欠压/过载，更换更大电源或减小负载'}
         </div>
       )}
+      {outputs.length > 0 && <>
+        <div className="sec-title">控制规则结果</div>
+        <table className="tbl">
+          <thead><tr><th>元件 / 输出</th><th>动作</th><th>延时</th></tr></thead>
+          <tbody>{outputs.map(({ id, output, state }) => <tr key={JSON.stringify([id, output])}>
+            <td>{componentLabel(id)}<br />{CONTROL_OUTPUT_LABELS[output] || output}</td>
+            <td>{state.energized ? '已动作' : '未动作'}</td>
+            <td>{state.delay_s} s</td>
+          </tr>)}</tbody>
+        </table>
+      </>}
       <div className="sec-title" style={{ marginTop: 10 }}>控制动作解释</div>
       {(control.actions || []).map((a, i) => <div key={i} className="action-line">▸ {a}</div>)}
       {control.mode === 'manual' &&
@@ -288,7 +306,7 @@ export default function Results({ result, graph, lib, assembly = false }) {
         ))}
       </div>
 
-      {tab === 'control' && <ControlPanel control={result.control} />}
+      {tab === 'control' && <ControlPanel control={result.control} graph={graph} lib={lib} />}
 
       {tab === 'summary' && <p className="sim-context">
         {assembly ? '三维装配工况，使用已校验管长与管内径。' : '原理图工况，使用图中填写的管道参数。'}

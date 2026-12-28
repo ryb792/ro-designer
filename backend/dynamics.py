@@ -56,10 +56,13 @@ def next_contact(sense, previous):
 
 
 def _state_summary(snapshot, contacts):
+    electrical = snapshot['electrical']
     return {
         "switches": {cid: {**sense, "contact": contacts[cid]}
                      for cid, sense in snapshot["switches"].items()},
         "pumps": snapshot["pumps"], "valves": snapshot["valves"],
+        "relay_closed": electrical["relay_closed"], "controller": electrical["controller"],
+        "control_rules": electrical["rule_states"],
     }
 
 
@@ -83,6 +86,7 @@ class Simulation:
         self.warnings = set()
         self.max_residual = 0.0
         self.quality = None
+        self.electrical_timers = {}
 
     def _check_cancel(self):
         if self.cancel and self.cancel():
@@ -125,14 +129,16 @@ class Simulation:
             drive_contacts = {cid: value if value is not None else True for cid, value in contacts.items()}
             transport = self.quality_settings is not None
             snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id, warm,
-                                          transport=transport, capture_edge_flows=self.capture_edge_flows)
+                                          transport=transport, capture_edge_flows=self.capture_edge_flows,
+                                          time_s=self.time, timer_started=self.electrical_timers)
             if state.volume_l == 0 and not left_empty and snapshot["flows_lmin"]["tank"] <= FLOW_TOL:
                 # The collapsed bladder can absorb water above its precharge pressure,
                 # but it cannot supply the negative flow of this pressure-boundary probe.
                 tank_params["mode"] = "closed"
                 snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id,
                                               snapshot["warm_start"], transport=transport,
-                                              capture_edge_flows=self.capture_edge_flows)
+                                              capture_edge_flows=self.capture_edge_flows,
+                                              time_s=self.time, timer_started=self.electrical_timers)
                 port_pressure = snapshot["tank_port_pressure_bar"]
                 if port_pressure is not None and port_pressure > self.model.precharge_bar + PRESSURE_TOL:
                     raise StopSimulation("tank_boundary", "空桶入口压力高于预充表压，但没有可行的充水解", self.tank_id)
@@ -166,6 +172,7 @@ class Simulation:
         else:
             raise StopSimulation("control_oscillation", "切换后的水电耦合状态在 12 轮内没有稳定，已停止积分")
         self.contacts, self.snapshot = contacts, snapshot
+        self.electrical_timers = snapshot["electrical"]["timer_started"]
         if self.quality_settings is not None and self.quality is None:
             self.quality = QualityTransport(self.quality_settings, self.mode, snapshot, self.state, self.graph)
         self._track_snapshot()
@@ -175,6 +182,19 @@ class Simulation:
                 self._event("tank_charging", self.tank_id, "空桶开始接收来水", "空桶", "充水")
 
     def _control_events(self, old_snapshot, old_contacts):
+        old_electrical = old_snapshot['electrical'] if old_snapshot else {}
+        electrical = self.snapshot['electrical']
+        for cid, closed in electrical['relay_closed'].items():
+            previous = old_electrical.get('relay_closed', {}).get(cid, False)
+            if previous != closed:
+                self._event('relay_change', cid, '继电器常开触点闭合' if closed else '继电器常开触点断开', previous, closed)
+        channel_labels = {'o_pump': '泵', 'o_inlet': '进水阀', 'o_flush': '冲洗阀'}
+        for cid, board in electrical['controller'].items():
+            previous = old_electrical.get('controller', {}).get(cid, {}).get('outputs_on', [])
+            for channel, label in channel_labels.items():
+                was_on, on = channel in previous, channel in board['outputs_on']
+                if was_on != on:
+                    self._event('control_output_change', cid, f'电脑板{label}输出{"开启" if on else "关闭"}', was_on, on)
         high_open, high_close = False, False
         for cid, sense in self.snapshot["switches"].items():
             contact = self.contacts[cid]
@@ -313,7 +333,7 @@ class Simulation:
                 self.salt_out = (self.salt_out - rate.salt_mgps * seconds / 2
                                  if self.salt_out is not None and rate.salt_mgps is not None else None)
 
-    def _commit(self, seconds, trial, crossing):
+    def _commit(self, seconds, trial, crossing, *, scheduled_at_end=False):
         if trial is not None:
             # Integrate every reported stream with the same endpoint weights as
             # the tank. Corrected hydraulics is the next interval's initial state.
@@ -333,21 +353,28 @@ class Simulation:
             self.snapshot = trial.endpoint
             self._track_snapshot()
         if crossing == "empty":
-            self._sample("before")
             self._event("tank_empty", self.tank_id, "储水耗尽，桶停止供水")
-            self._settle()
-            self._sample("after")
-        elif crossing == "contact":
+        if crossing in ("empty", "contact") and not scheduled_at_end:
             self._sample("before")
             self._settle()
             self._sample("after")
         elif crossing == "limit":
             raise StopSimulation("tank_pressure_limit", "压力桶达到输入的额定压力或有效容积计算上限", self.tank_id)
 
-    def _advance_to(self, end_time):
+    def _settle_due_timer(self):
+        deadline = self.snapshot['electrical']['next_timer_s']
+        if deadline is not None and deadline <= self.time + TIME_TOL:
+            self._sample('before')
+            self._settle()
+            self._sample('after')
+
+    def _advance_to(self, end_time, *, scheduled_at_end=False):
         while end_time - self.time > TIME_TOL:
             self._check_cancel()
-            span = end_time - self.time
+            self._settle_due_timer()
+            deadline = self.snapshot['electrical']['next_timer_s']
+            stop_time = min(end_time, deadline) if deadline is not None else end_time
+            span = stop_time - self.time
             flow = self.snapshot["flows_lmin"]["tank"]
             rate = tank_rate(self.state, flow, self.snapshot["tank_tds_ppm"])
             if abs(flow) <= FLOW_TOL:
@@ -363,8 +390,8 @@ class Simulation:
                     self.time += seconds
                     continue
                 self._accumulate(span, self.snapshot, rate, rate)
-                self.time = end_time
-                return
+                self.time = stop_time
+                continue
             p_now = self.model.pressure(self.state.volume_l)
             p_next = max(self.model.precharge_bar, p_now + math.copysign(0.025, flow))
             pressure_step = abs(self.model.volume(p_next) - self.state.volume_l) / abs(rate.volume_lps)
@@ -384,8 +411,12 @@ class Simulation:
             crossing = trial.crossing
             if crossing:
                 seconds, trial, crossing = self._locate(seconds, trial)
-            self._commit(seconds, trial, crossing)
+            coincident = scheduled_at_end and abs(self.time + seconds - end_time) <= TIME_TOL
+            self._commit(seconds, trial, crossing, scheduled_at_end=coincident)
         self.time = end_time
+        # At coincident times the scheduled external changes take effect first.
+        if not scheduled_at_end:
+            self._settle_due_timer()
 
     def _apply_events(self, events):
         self._sample("before")
@@ -414,7 +445,7 @@ class Simulation:
                     raise StopSimulation("tank_pressure_limit", "压力桶已达额定压力且仍在充水", self.tank_id)
             regular_times = (index * self.sample_interval for index in range(1, math.ceil(self.duration / self.sample_interval)))
             for at in sorted({*regular_times, *pending, self.duration}):
-                self._advance_to(at)
+                self._advance_to(at, scheduled_at_end=at in pending)
                 if at in pending:
                     self._apply_events(pending[at])
                 else:

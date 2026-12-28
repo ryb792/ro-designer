@@ -1,8 +1,10 @@
 import { Box3, Euler, Matrix4, Quaternion, Vector3 } from 'three'
 import { OBB } from 'three/addons/math/OBB.js'
 import { getComponentSpec } from './componentDimensions.js'
+import { terminalCapacityIssues } from './electricalConnections.js'
 import { solveTubeRoute, tubeLockObstacle, tubeOccupiesVolume, TUBE_PROFILES, validateTubeLock } from './routing3d.js'
 import { samplePlacements } from './sampleAssembly.js'
+import { routeWirePaths } from './wirePaths.js'
 
 export const DEFAULT_CABINET = { width: 760, height: 650, depth: 520 }
 export const DIMENSION_KEYS = ['width', 'height', 'depth']
@@ -44,6 +46,7 @@ export function makeAssembly(nodes, templateLayout = false, previous = {}) {
       }]
     })),
     tubes: previous?.tubes && typeof previous.tubes === 'object' ? previous.tubes : {},
+    wires: previous?.wires && typeof previous.wires === 'object' && !Array.isArray(previous.wires) ? previous.wires : {},
     ...(Array.isArray(previous?.routeOrder) ? { routeOrder: [...new Set(previous.routeOrder.filter(id => typeof id === 'string'))] } : {}),
     ...(previous?.reserveServiceSpace === true ? { reserveServiceSpace: true } : {}),
     obstructions: (Array.isArray(previous?.obstructions) ? previous.obstructions : [])
@@ -236,11 +239,11 @@ export function buildAssembly(nodes, edges, assembly) {
       diagnostics.push({ id: edge.id, message: '连线引用的元件或端口不存在' })
       continue
     }
+    const name = `${byId[edge.source]?.label || edge.source} ${start?.label || edge.sourceHandle} → ${byId[edge.target]?.label || edge.target} ${end?.label || edge.targetHandle}`
     if (!settings?.lock && start?.medium === 'electric' && end?.medium === 'electric') {
-      wires.push({ edge, start, end })
+      wires.push({ edge, start, end, name, settings: assembly.wires?.[edge.id] })
       continue
     }
-    const name = `${byId[edge.source]?.label || edge.source} ${start?.label || edge.sourceHandle} → ${byId[edge.target]?.label || edge.target} ${end?.label || edge.targetHandle}`
     water.push({ edge, start, end, name, settings })
   }
 
@@ -282,9 +285,9 @@ export function buildAssembly(nodes, edges, assembly) {
     }
   }
 
-  diagnostics.push(...inspectAssembly(items, assembly.cabinet, obstructions))
+  diagnostics.push(...inspectAssembly(items, assembly.cabinet, obstructions), ...terminalCapacityIssues(nodes, edges, byId))
   const routesInDiagramOrder = Object.fromEntries(edges.filter(edge => routes[edge.id]).map(edge => [edge.id, routes[edge.id]]))
-  return { items, byId, routes: routesInDiagramOrder, wires, diagnostics, obstructions }
+  return { items, byId, routes: routesInDiagramOrder, wires: routeWirePaths(wires), diagnostics, obstructions }
 }
 
 export function simulationGraph(graph, routes) {

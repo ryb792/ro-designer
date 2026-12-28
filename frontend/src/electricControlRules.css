@@ -1,0 +1,12 @@
+.electric-rules { display: grid; gap: 8px; margin: 10px 0; }
+.electric-rules-title { font-size: 13px; }
+.electric-rules p { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 0; }
+.electric-rule {
+  display: grid; gap: 7px; min-width: 0; margin: 0; padding: 7px 9px 9px;
+  border: 1px solid var(--border); border-radius: 7px; background: #f8fafc;
+}
+.electric-rule legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.electric-rule label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+.electric-rule input, .electric-rule select { font-size: 12px; min-width: 0; }
+.electric-rule button { justify-self: start; font-size: 11px; }
+.electric-rule-warning { color: #924b14; }

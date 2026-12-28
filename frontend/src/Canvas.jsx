@@ -4,7 +4,9 @@ import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMo
 import { CompIcon } from './icons.jsx'
 import { getComponentFlow } from './componentFlow.js'
 import { schematicLayout } from './schematicLayout.js'
+import { schematicWireLanes, terminalLimit } from './electricalConnections.js'
 import SchematicFlowEdge from './SchematicFlowEdge.jsx'
+import SchematicWireEdge from './SchematicWireEdge.jsx'
 import './schematic.css'
 
 const SIDE_POS = { left: Position.Left, right: Position.Right, bottom: Position.Bottom, top: Position.Top }
@@ -26,7 +28,7 @@ function paramSummary(compDef, params) {
 const compactPortNames = { '入（纯水侧）': '纯水入', '出（膜进水端）': '膜进水出' }
 
 const CompNode = memo(function CompNode({ data, selected }) {
-  const { compDef, params, resultInfo } = data
+  const { compDef, params, resultInfo, terminalCounts } = data
   const { width, height, headerTop, footerTop, ports } = schematicLayout(compDef)
   const summary = paramSummary(compDef, params)
   const readings = resultInfo ? [
@@ -45,12 +47,16 @@ const CompNode = memo(function CompNode({ data, selected }) {
         const vertical = p.side === 'left' || p.side === 'right'
         const style = vertical ? { top: p.anchor } : { left: p.anchor }
         const medium = p.elec ? '电气端子' : '水路端口'
+        const count = terminalCounts?.get(p.id) || 0
+        const limit = p.elec ? terminalLimit(p, params) : null
+        const exceeded = limit !== null && count > limit
         const name = `${compDef.name} · ${medium} ${p.label}`
+        const description = p.elec && count ? `${name} · 已接 ${count} 根${exceeded ? `（允许 ${limit} 根）` : ''}` : name
         return (
           <React.Fragment key={p.id}>
             <Handle id={p.id} type="source" position={SIDE_POS[p.side]}
-              className={`port port-${p.side}${p.elec ? ' port-elec' : ''}`}
-              aria-label={name} title={name} style={style} />
+              className={`port port-${p.side}${p.elec ? ' port-elec' : ''}${exceeded ? ' port-over-capacity' : ''}`}
+              aria-label={name} title={description} style={style} />
             <span className={`schematic-port-label port-label-${p.side}${p.elec ? ' port-label-elec' : ''}`}
               data-port-id={p.id} style={style} aria-hidden="true">
               {compactPortNames[p.label] || p.label}
@@ -65,13 +71,13 @@ const CompNode = memo(function CompNode({ data, selected }) {
 })
 
 const nodeTypes = { comp: CompNode }
-const edgeTypes = { schematicFlow: SchematicFlowEdge }
+const edgeTypes = { schematicFlow: SchematicFlowEdge, schematicWire: SchematicWireEdge }
 const WATER_COLOR = '#258396'
 const ELECTRIC_COLOR = '#ad7626'
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
                                  onSelect, cancelCount, arrangeCount, showMap, result, showResult,
-                                 edgeMarks, flowPlaying, computedFlow }) {
+                                 edgeMarks, flowPlaying, computedFlow, terminalCounts }) {
   const { screenToFlowPosition, fitView } = useReactFlow()
   const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
@@ -103,6 +109,8 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
 
   // 渲染层合并仿真结果：压力（元件端口所在 junction）、流量（元件路径合计）、TDS
   function decorate(node) {
+    const counts = terminalCounts?.get(node.id)
+    if (counts) node = { ...node, data: { ...node.data, terminalCounts: counts } }
     if (!showResult || !result?.ok) return node
     const firstPort = node.data.compDef.ports?.[0]?.id || 'in'
     const jn = result.nodes.find(n => n.members.includes(`${node.id}:${firstPort}`))
@@ -124,6 +132,7 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
 
   const flowPaths = new Map(nodes.map(node => [node.id, getComponentFlow(node.data.compDef)]))
   const playback = edgeMarks?.(edges)
+  const wireLanes = schematicWireLanes(nodes, edges)
   const styledEdges = edges.map(edge => {
     const electrical = edge.data?.elec
     const color = edge.selected ? '#115eae' : electrical ? ELECTRIC_COLOR : WATER_COLOR
@@ -132,8 +141,9 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
     const active = playback?.get(edge.id)
     const direction = computedFlow ? active?.direction : Number(Boolean(directed || active))
     const arrow = { type: MarkerType.ArrowClosed, color, width: 13, height: 13 }
-    return { ...edge, type: electrical ? 'smoothstep' : 'schematicFlow', pathOptions: { borderRadius: 12, offset: 16 },
-      data: { ...edge.data, playbackDirection: active?.direction, playbackSpeed: flowPlaying ? active?.speed : 0 },
+    return { ...edge, type: electrical ? 'schematicWire' : 'schematicFlow', pathOptions: { borderRadius: 12, offset: 16 },
+      data: { ...edge.data, wireLanes: wireLanes.get(edge.id), playbackDirection: active?.direction,
+        playbackSpeed: flowPlaying ? active?.speed : 0 },
       style: { ...edge.style, stroke: color, strokeWidth: edge.selected ? 2.8 : 2,
         strokeDasharray: electrical ? '5 4' : undefined },
       markerEnd: !electrical && direction === 1 ? arrow : undefined,

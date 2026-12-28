@@ -281,8 +281,9 @@ export default function AssemblyViewport(props) {
         }
         gizmo.attach(object)
       }
-    } else if (selection?.kind === 'tube' && workPoint != null) {
-      const route = scene.routes[selection.id]
+    } else if ((selection?.kind === 'tube' || selection?.kind === 'wire') && workPoint != null) {
+      const route = selection.kind === 'tube' ? scene.routes[selection.id]
+        : showWires && scene.wires.find(wire => wire.edge.id === selection.id)
       const point = route?.locked ? null : route?.waypoints?.[workPoint]
       if (point) {
         const handle = new Mesh(new BoxGeometry(7, 7, 7), new MeshBasicMaterial({ color: '#ef9729' }))

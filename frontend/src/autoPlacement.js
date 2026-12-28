@@ -314,11 +314,12 @@ function measure(scene, assembly, baseline, context) {
     return before.position.some((value, axis) => !close(value, after.position[axis]))
       || before.rotation.some((value, axis) => !close(value, after.rotation[axis])) || before.mount !== after.mount
   }).length
+  const diagnosticCount = scene.diagnostics.filter(issue => issue.kind !== 'terminal-capacity').length
   return { moved, fixed: scene.items.filter(item => context.anchored.has(item.id)).length,
     totalRoutes: routes.length, validRoutes: valid.length, invalidRoutes: routes.length - valid.length,
     lockedRoutes: locked.length, invalidLocks: locked.filter(route => !route.valid).length,
     collisionCount, clearanceCount, cutLengthMm: valid.reduce((sum, route) => sum + route.cutLength, 0),
-    footprintMm2: extent.x * extent.z, diagnosticCount: scene.diagnostics.length, feasible: scene.diagnostics.length === 0 }
+    footprintMm2: extent.x * extent.z, diagnosticCount, feasible: diagnosticCount === 0 }
 }
 
 function resultScore(metrics) {

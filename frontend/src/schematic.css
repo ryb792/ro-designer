@@ -58,6 +58,7 @@
   color: #225d69;
 }
 .schematic-port-label.port-label-elec { color: #805220; }
+.schematic-node .react-flow__handle.port-elec.port-over-capacity { background: #b63724; outline: 2px solid #f2ad8a; }
 .schematic-port-label.port-label-left { left: 11px; transform: translateY(-50%); }
 .schematic-port-label.port-label-right { right: 11px; transform: translateY(-50%); }
 .schematic-port-label.port-label-top { top: 7px; transform: translateX(-50%); }

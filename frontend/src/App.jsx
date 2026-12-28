@@ -26,6 +26,7 @@ import WaterPlayback from './WaterPlayback.jsx'
 import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibration, undoCalibration } from './calibrationProject.js'
 import { separateSchematicNodes, suggestSchematicPosition } from './schematicLayout.js'
 import { playableSimulationRun } from './schematicPlayback.js'
+import { terminalUsage } from './electricalConnections.js'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -55,6 +56,7 @@ function fromGraph(graph, lib, sample = false) {
   const assembly = makeAssembly(nodes, sample, graph.assembly)
   const validEdges = new Set(edges.map(edge => edge.id))
   assembly.tubes = Object.fromEntries(Object.entries(assembly.tubes).filter(([id]) => validEdges.has(id)))
+  assembly.wires = Object.fromEntries(Object.entries(assembly.wires).filter(([id]) => validEdges.has(id)))
   if (assembly.routeOrder) assembly.routeOrder = assembly.routeOrder.filter(id => validEdges.has(id))
   return { nodes, edges, assembly }
 }
@@ -88,6 +90,7 @@ function tidy(project) {
   return { ...project, edges, assembly: { ...project.assembly,
     placements: Object.fromEntries(Object.entries(project.assembly.placements).filter(([id]) => ids.has(id))),
     tubes: Object.fromEntries(Object.entries(project.assembly.tubes).filter(([id]) => edgeIds.has(id))),
+    wires: Object.fromEntries(Object.entries(project.assembly.wires).filter(([id]) => edgeIds.has(id))),
     ...(order ? { routeOrder: order.filter(id => edgeIds.has(id)) } : {}),
   } }
 }
@@ -161,7 +164,13 @@ export default function App() {
   const selectedNode = selection?.kind === 'component' ? nodes.find(node => node.id === selection.id) : null
   const modelTarget = nodes.find(node => node.id === modelTargetId)
   const selectedItem = scene.byId[selectedNode?.id]
-  const selectedRoute = selection?.kind === 'tube' ? scene.routes[selection.id] : null
+  const selectedTube = selection?.kind === 'tube' ? scene.routes[selection.id] : null
+  const selectedWire = selection?.kind === 'wire' ? scene.wires.find(wire => wire.edge.id === selection.id) : null
+  const selectedRoute = selectedTube || selectedWire
+  const routeGroup = selectedWire ? 'wires' : 'tubes'
+  const terminalCounts = useMemo(() => terminalUsage(edges), [edges])
+  const controlContext = { nodes, placements: assembly.placements, nodeId: selectedNode?.id,
+    terminalUsage: terminalCounts.get(selectedNode?.id) }
   const payload = useMemo(() => schemeDocument(project, simulationRuns), [project, simulationRuns])
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload])
   const selectedRun = simulationRuns.find(run => run.id === selectedRunId)
@@ -284,6 +293,7 @@ export default function App() {
 
   function select(value) {
     setSelection(value)
+    if (value?.kind === 'wire') setShowWires(true)
     setWorkPoint(null)
     if (value) setTab('params')
     if (!value && firstPort) setFirstPort(null)
@@ -302,9 +312,9 @@ export default function App() {
     } } }))
   }
 
-  function changeSettings(id, settings) {
+  function changeSettings(group, id, settings) {
     commit(before => ({ ...before, assembly: { ...before.assembly,
-      tubes: { ...before.assembly.tubes, [id]: settings },
+      [group]: { ...before.assembly[group], [id]: settings },
     } }))
   }
 
@@ -360,6 +370,7 @@ export default function App() {
       const ids = new Set(next.map(edge => edge.id))
       return { ...before, edges: next, assembly: { ...before.assembly,
         tubes: Object.fromEntries(Object.entries(before.assembly.tubes).filter(([id]) => ids.has(id))),
+        wires: Object.fromEntries(Object.entries(before.assembly.wires).filter(([id]) => ids.has(id))),
       } }
     }, false)
   }
@@ -377,8 +388,20 @@ export default function App() {
     const a = portDef(source, candidate.sourceHandle)
     const b = portDef(target, candidate.targetHandle)
     if (!a || !b) { setError('请选择有效的元件端口'); return null }
-    if (source.id === target.id) { setError('请在两个元件之间连接端口'); return null }
     if (!!a.elec !== !!b.elec) { setError('水路端口与电气端子不能连接'); return null }
+    if (a.elec) {
+      if (source.id === target.id && a.id === b.id) { setError('请选择两个不同的电气端子'); return null }
+      const edge = connection(source.id, a.id, target.id, b.id, true)
+      const reversed = edgeId(target.id, b.id, source.id, a.id)
+      if (state.edges.some(existing => existing.id === edge.id || existing.id === reversed)) {
+        setError('这两个端子已直接连线')
+        return null
+      }
+      commit(before => ({ ...before, edges: addEdge(edge, before.edges) }))
+      setError('')
+      return edge
+    }
+    if (source.id === target.id) { setError('请在两个元件之间连接水口'); return null }
     const direction = (start, end) => (start.dir || 'any') !== 'in' && (end.dir || 'any') !== 'out'
     let edge = connection(source.id, a.id, target.id, b.id, a.elec)
     if (!direction(a, b)) {
@@ -386,7 +409,6 @@ export default function App() {
       edge = connection(target.id, b.id, source.id, a.id, a.elec)
     }
     function occupied(node, port) {
-      if (node.data.compId === 'power' && port.id === 'e_minus') return false
       return state.edges.some(existing => (existing.source === node.id && existing.sourceHandle === port.id)
         || (existing.target === node.id && existing.targetHandle === port.id))
     }
@@ -414,7 +436,7 @@ export default function App() {
       target: port.componentId, targetHandle: port.id }, true)
     if (edge) {
       setFirstPort(null)
-      if (!port.elec && port.medium === 'water') select({ kind: 'tube', id: edge.id })
+      select({ kind: edge.data?.elec ? 'wire' : 'tube', id: edge.id })
     }
   }
 
@@ -422,12 +444,14 @@ export default function App() {
     const selectedNodes = new Set(layout === '2d' ? nodes.filter(node => node.selected).map(node => node.id) : [])
     const selectedEdges = new Set(layout === '2d' ? edges.filter(edge => edge.selected).map(edge => edge.id) : [])
     if (selectedNode && (layout === '3d' || (!selectedNodes.size && !selectedEdges.size))) selectedNodes.add(selectedNode.id)
-    if (selection?.kind === 'tube') selectedEdges.add(selection.id)
+    if (selection?.kind === 'tube' || selection?.kind === 'wire') selectedEdges.add(selection.id)
     if (!selectedNodes.size && !selectedEdges.size) return
     commit(before => ({ ...before, nodes: before.nodes.filter(node => !selectedNodes.has(node.id)),
       edges: before.edges.filter(edge => !selectedEdges.has(edge.id)),
-      assembly: { ...before.assembly, tubes: Object.fromEntries(Object.entries(before.assembly.tubes)
-        .filter(([id]) => !selectedEdges.has(id))) },
+      assembly: { ...before.assembly,
+        tubes: Object.fromEntries(Object.entries(before.assembly.tubes).filter(([id]) => !selectedEdges.has(id))),
+        wires: Object.fromEntries(Object.entries(before.assembly.wires).filter(([id]) => !selectedEdges.has(id))),
+      },
     }))
     setSelection(null)
     setWorkPoint(null)
@@ -782,6 +806,7 @@ export default function App() {
   if (!lib) return <main className="loading">{error || '正在加载元件库…'}</main>
 
   const tubeCount = Object.keys(scene.routes).length
+  const capacityWarning = scene.diagnostics.find(issue => issue.kind === 'terminal-capacity')
   const status = scene.diagnostics.length ? `${scene.diagnostics.length} 项需检查` : '几何检查通过'
   const tabs = layout === '3d' ? [['params', '属性'], ['checks', '检查'], ['bom', '材料'], ['results', '仿真']]
     : [['params', '参数'], ['results', '仿真'], ['bom', '材料']]
@@ -876,7 +901,7 @@ export default function App() {
             hasWaterEdges={edges.some(edge => !edge.data?.elec)}>{flow =>
               <div className="canvas-wrap"><ReactFlowProvider><Canvas
                 nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
-                onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
+                onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)} terminalCounts={terminalCounts}
                 cancelCount={schematicCancelCount} arrangeCount={schematicArrangeCount} showMap={schematicMap}
                 result={result} showResult {...flow} />
               </ReactFlowProvider></div>
@@ -888,36 +913,40 @@ export default function App() {
           onSelect={select} onPort={onPort} onAdd={(type, point) => addComponent(type, point)}
           onTransform={(id, position, rotation) => changePlacement(id, { position: position.map(decimal), rotation: rotation.map(decimal) })}
           onWaypointMove={(index, position) => {
-            const settings = assembly.tubes[selectedRoute?.edge.id]
-            if (settings?.waypoints && !settings.lock) changeSettings(selectedRoute.edge.id, { ...settings,
+            const settings = assembly[routeGroup][selectedRoute?.edge.id]
+            if (settings?.waypoints && !settings.lock) changeSettings(routeGroup, selectedRoute.edge.id, { ...settings,
               waypoints: settings.waypoints.map((point, i) => i === index ? position.map(decimal) : point),
             })
           }} />}
         <footer className="cad-status">
           <span>{layout === '2d' ? '左键框选 · 中键或空格+左键拖动平移' : mode === 'connect'
-            ? firstPort ? `已选 ${scene.byId[firstPort.componentId]?.label} · ${firstPort.label}，请选择另一端口` : '依次点两个接口，自动布管'
+            ? firstPort ? `已选 ${scene.byId[firstPort.componentId]?.label} · ${firstPort.label}，请选择另一端口` : '依次点两个同类接口，连接水管或电线'
             : '左键拖动旋转 · 中键或 Shift+左键拖动平移 · 滚轮缩放'}</span>
           {layout === '3d' && <button type="button" className={scene.diagnostics.length ? 'warn' : ''} onClick={() => setTab('checks')}>
-            {nodes.length} 个元件 · {tubeCount} 根水管 · {status}
+            {nodes.length} 个元件 · {tubeCount} 根水管{showWires && scene.wires.length > 0 ? ` · ${scene.wires.length} 根电线` : ''} · {status}
           </button>}
+          {layout === '2d' && capacityWarning && <button type="button" className="warn" title={capacityWarning.message}
+            onClick={() => select({ kind: 'component', id: capacityWarning.id })}>{capacityWarning.message}</button>}
         </footer>
       </section>
       <aside className={`rightbar cad-rightbar${dynamicOpen ? ' cad-dynamic-sidebar' : ''}`}>
         <div className="rtabs">{tabs.map(([name, label]) => <button key={name} type="button"
           className={tab === name ? 'active' : ''} onClick={() => setTab(name)}>{label}</button>)}</div>
-        {tab === 'params' && (layout === '3d' ? <AssemblyPanel item={selectedItem} route={selectedRoute}
+        {tab === 'params' && (layout === '3d' ? <AssemblyPanel item={selectedItem} route={selectedRoute} wire={Boolean(selectedWire)}
           snapshot={scene} cabinet={assembly.cabinet}
           obstructions={assembly.obstructions}
           onObstruction={obstructions => commit(before => ({ ...before, assembly: { ...before.assembly, obstructions } }))}
           onCabinet={(name, value) => commit(before => ({ ...before, assembly: { ...before.assembly, cabinet: { ...before.assembly.cabinet, [name]: value } } }))}
-          onPlacement={values => changePlacement(selectedNode.id, values)} onParam={updateParam}
+          onPlacement={values => changePlacement(selectedNode.id, values)} onParam={updateParam} controlContext={controlContext}
           onMove={() => changeMode('move')} onRotate={() => changeMode('rotate')}
           onDuplicate={duplicateSelected} onDelete={deleteSelected}
-          settings={assembly.tubes[selectedRoute?.edge.id]} onTube={settings => changeSettings(selectedRoute.edge.id, settings)}
+          settings={assembly[routeGroup][selectedRoute?.edge.id]}
+          onRoute={settings => changeSettings(routeGroup, selectedRoute.edge.id, settings)}
           onChecks={() => setTab('checks')} workPoint={workPoint} onWorkPoint={setWorkPoint} />
           : <Inspector compDef={selectedNode?.data.compDef} params={selectedNode?.data.params}
-            onChange={updateParam} onDelete={deleteSelected} onDuplicate={duplicateSelected} />)}
-        {tab === 'checks' && <AssemblyChecks scene={scene} onLocate={id => select({ kind: scene.byId[id] ? 'component' : 'tube', id })} />}
+            onChange={updateParam} onDelete={deleteSelected} onDuplicate={duplicateSelected} controlContext={controlContext} />)}
+        {tab === 'checks' && <AssemblyChecks scene={scene}
+          onLocate={id => select({ kind: scene.byId[id] ? 'component' : scene.routes[id] ? 'tube' : 'wire', id })} />}
         {tab === 'bom' && <Bom nodes={nodes} lib={lib} routes={layout === '3d' ? scene.routes : null}
           onLocate={id => select({ kind: 'tube', id })} />}
         <div className="cad-simulation" hidden={tab !== 'results'}>

@@ -1791,6 +1791,44 @@
       }
     },
     {
+      "id": "programmable_relay",
+      "name": "可编程继电器",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "relay",
+      "desc": "独立供电，可用信号输入或跟随开关触点，经通电延时驱动 COM/NO。用于绘制和仿真自定义控制。",
+      "ports": [
+        { "id": "dc_plus", "label": "DC+", "side": "left", "elec": true, "dir": "in" },
+        { "id": "dc_minus", "label": "DC−", "side": "left", "elec": true, "dir": "out" },
+        { "id": "i_plus", "label": "信号+", "side": "left", "elec": true, "dir": "in" },
+        { "id": "i_minus", "label": "信号−", "side": "left", "elec": true, "dir": "out" },
+        { "id": "com", "label": "COM", "side": "right", "elec": true, "dir": "any" },
+        { "id": "no", "label": "NO", "side": "right", "elec": true, "dir": "any" }
+      ],
+      "params": [],
+      "bom": { "item": "可编程继电器（待选型）", "qty_mode": "per_unit", "unit_price": null, "source": "通用参考模型" }
+    },
+    {
+      "id": "terminal_block",
+      "name": "双组分线端子排",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "relay",
+      "desc": "A1/A2/A3 内部连通，B1/B2/B3 内部连通，两组相互绝缘。默认每个夹位压一根线，可按选型修改。",
+      "ports": [
+        { "id": "a1", "label": "A1", "side": "left", "elec": true, "dir": "any", "max_wires": 1 },
+        { "id": "a2", "label": "A2", "side": "left", "elec": true, "dir": "any", "max_wires": 1 },
+        { "id": "a3", "label": "A3", "side": "left", "elec": true, "dir": "any", "max_wires": 1 },
+        { "id": "b1", "label": "B1", "side": "right", "elec": true, "dir": "any", "max_wires": 1 },
+        { "id": "b2", "label": "B2", "side": "right", "elec": true, "dir": "any", "max_wires": 1 },
+        { "id": "b3", "label": "B3", "side": "right", "elec": true, "dir": "any", "max_wires": 1 }
+      ],
+      "params": [],
+      "bom": { "item": "双组分线端子排（待选型）", "qty_mode": "per_unit", "unit_price": null, "source": "通用参考模型" }
+    },
+    {
       "id": "bracket",
       "name": "挂板/支架",
       "category": "electric",

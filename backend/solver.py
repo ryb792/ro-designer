@@ -22,6 +22,7 @@ from collections import defaultdict, deque
 import numpy as np
 from scipy.optimize import root, least_squares
 
+from electrical import solve_electric
 from hydraulic_models import PerformanceCurve, filmtec_osmotic_bar, filmtec_temperature_factor, number
 
 # ---------- 物性常数（常温常压水，方案 2.0：当常数） ----------
@@ -36,164 +37,6 @@ def osmotic_bar(tds_ppm: float) -> float:
     return 0.00084 * max(tds_ppm, 0.0)
 
 TDS_TEST_REF = 500.0
-
-# 电路受控的水力元件类型
-DRIVEN_COMPS = ("pump", "solenoid_inlet", "flush_kit", "flush_valve_2way")
-LOAD_DEFAULT_A = {"pump": 1.5, "solenoid_inlet": 0.3, "flush_kit": 0.3, "flush_valve_2way": 0.3}
-
-
-# ============================================================
-# 电路层：等电位并查集 + 回路连通性判定
-# ============================================================
-class DSU:
-    def __init__(self):
-        self.parent = {}
-
-    def find(self, x):
-        self.parent.setdefault(x, x)
-        root = x
-        while self.parent[root] != root:
-            root = self.parent[root]
-        while self.parent[x] != root:
-            self.parent[x], x = root, self.parent[x]
-        return root
-
-    def union(self, a, b):
-        ra, rb = self.find(a), self.find(b)
-        if ra != rb:
-            self.parent[rb] = ra
-
-    def members(self, x):
-        r = self.find(x)
-        return [k for k in self.parent if self.find(k) == r]
-
-
-def solve_electric(graph: dict, lib: dict, contacts: dict) -> dict:
-    """回路连通性判定。
-    contacts: {elem_id: bool} 开关触点闭合状态（True=导通）
-    返回负载通电状态 / 触点回显 / 继电器 / 控制器 / 容量统计。
-    """
-    comp_defs = {c["id"]: c for c in lib["components"]}
-
-    def port_def(nid, pid):
-        d = comp_defs.get((graph_nodes.get(nid) or ""))
-        if not d:
-            return None
-        for p in d.get("ports", []):
-            if p["id"] == pid:
-                return p
-        return None
-
-    graph_nodes = {n.get("id"): (n.get("component_id") or n.get("type")) for n in graph.get("nodes", [])}
-
-    # 电气元件（有 elec 端子的）
-    elems = {}
-    for n in graph.get("nodes", []):
-        cid = n.get("component_id") or n.get("type")
-        d = comp_defs.get(cid)
-        if d and any(p.get("elec") for p in d.get("ports", [])):
-            params = {p["key"]: p.get("default") for p in d.get("params", [])}
-            params.update(n.get("params") or {})
-            elems[n["id"]] = (cid, params)
-
-    def is_elec(nid, pid):
-        pd = port_def(nid, pid)
-        return bool(pd and pd.get("elec"))
-
-    # 1) 端子并查集：电线边合并
-    dsu = DSU()
-    for e in graph.get("edges", []):
-        a, b = (e.get("from_node"), e.get("from_port") or "out"), (e.get("to_node"), e.get("to_port") or "in")
-        if a[0] in elems and b[0] in elems and is_elec(*a) and is_elec(*b):
-            dsu.union(a, b)
-
-    # 2) 电源
-    sources = [nid for nid, (cid, _) in elems.items() if cid == "power"]
-
-    def src_pair_ok(nid, pp, pm):
-        """nid 的 (pp,pm) 端子对是否接到某电源的 (+,−) 对（同一电源）"""
-        for sid in sources:
-            if dsu.find((nid, pp)) == dsu.find((sid, "e_plus")) and \
-               dsu.find((nid, pm)) == dsu.find((sid, "e_minus")):
-                return sid
-        return None
-
-    # 3) 迭代：继电器线圈 → 触点闭合 → 重合并（3 轮覆盖串级）
-    relay_closed = {nid: False for nid, (cid, _) in elems.items() if cid == "relay"}
-    for _ in range(3):
-        for nid, (cid, params) in elems.items():
-            if cid == "relay":
-                relay_closed[nid] = src_pair_ok(nid, "c_plus", "c_minus") is not None
-        dsu = DSU()
-        for e in graph.get("edges", []):
-            a, b = (e.get("from_node"), e.get("from_port") or "out"), (e.get("to_node"), e.get("to_port") or "in")
-            if a[0] in elems and b[0] in elems and is_elec(*a) and is_elec(*b):
-                dsu.union(a, b)
-        # 闭合触点：开关（外部状态）+ 继电器（线圈判定）
-        for nid, (cid, _) in elems.items():
-            if cid in ("high_switch", "low_switch") and contacts.get(nid, True):
-                dsu.union((nid, "e1"), (nid, "e2"))
-            if cid == "relay" and relay_closed.get(nid):
-                dsu.union((nid, "com"), (nid, "no"))
-
-    # 4) 控制器：输入判定 + 输出激活合并
-    controller_state = {}
-    for nid, (cid, params) in elems.items():
-        if cid != "controller":
-            continue
-        action = params.get("action", "make_water")
-        src = src_pair_ok(nid, "dc_plus", "dc_minus")
-        st = {"input": src is not None, "action": action, "outputs_on": []}
-        if src is not None and action != "standby":
-            if action in ("make_water", "flushing"):
-                for grp in ("o_pump", "o_inlet"):
-                    dsu.union((nid, grp + "_p"), (src, "e_plus"))
-                    dsu.union((nid, grp + "_m"), (src, "e_minus"))
-                    st["outputs_on"].append(grp)
-            if action in ("flushing", "pure_flush"):
-                dsu.union((nid, "o_flush_p"), (src, "e_plus"))
-                dsu.union((nid, "o_flush_m"), (src, "e_minus"))
-                st["outputs_on"].append("o_flush")
-        controller_state[nid] = st
-
-    # 5) 负载判定（pump / solenoid_inlet / flush_kit）
-    comp_names = {c["id"]: c["name"] for c in lib["components"]}
-    loads = []
-    load_state = {}   # comp_id -> True / False / None(未接线→手动回退)
-    total_a = 0.0
-    for nid, (cid, params) in elems.items():
-        if cid not in DRIVEN_COMPS:
-            continue
-        wired = dsu.find((nid, "e_plus")) != dsu.find((nid, "e_plus")) or \
-                len(dsu.members((nid, "e_plus"))) > 1 or len(dsu.members((nid, "e_minus"))) > 1
-        powered = wired and src_pair_ok(nid, "e_plus", "e_minus") is not None
-        cur = float(params.get("current_a", LOAD_DEFAULT_A.get(cid, 0.5)))
-        loads.append({"id": nid, "comp_id": cid, "name": comp_names.get(cid, cid),
-                      "powered": bool(powered), "wired": bool(wired),
-                      "current_a": round(cur if powered else 0.0, 2),
-                      "rated_a": round(cur, 2)})
-        prev = load_state.get(cid, None)
-        if prev is None:
-            load_state[cid] = powered if wired else None
-        else:
-            load_state[cid] = bool(prev or powered)
-        total_a += cur if powered else 0.0
-
-    supply_max = None
-    for nid, (cid, params) in elems.items():
-        if cid == "power":
-            supply_max = max(supply_max or 0.0, float(params.get("max_a", 2.0)))
-
-    return {
-        "loads": loads,
-        "load_state": load_state,
-        "relay_closed": relay_closed,
-        "controller": controller_state,
-        "sources": sources,
-        "total_current_a": round(total_a, 2),
-        "supply_max_a": supply_max,
-    }
-
 
 # ============================================================
 # 水力网络数据结构
@@ -940,13 +783,14 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
 # ============================================================
 # 顶层：水-电耦合控制迭代
 # ============================================================
-def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transport=False, capture_edge_flows=False):
+def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transport=False, capture_edge_flows=False,
+                       time_s=None, timer_started=None):
     """Solve one hydraulic snapshot with contacts held in their supplied positions.
 
     Dynamics owns contact transitions. Holding them here gives its event locator
     the hydraulic conditions immediately before a switch changes the circuit.
     """
-    electrical = solve_electric(graph, lib, contacts)
+    electrical = solve_electric(graph, lib, contacts, time_s=time_s, timer_started=timer_started)
     group_of = {"pump": "pump", "solenoid_inlet": "inlet",
                 "flush_kit": "flush", "flush_valve_2way": "flush"}
     drive = {}
@@ -1003,7 +847,8 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transp
     snapshot = {"flows_lmin": flows, "component_flows_lmin": flow_by_component, "switches": switches,
             "pumps": pumps, "valves": valves, "tank_tds_ppm": tds.get(tank_j),
             "tank_port_pressure_bar": active_pressure.get(tank_j), "flush_source_tds_ppm": flush_tds,
-            "residual_max": result["residual_max"], "warnings": result["warnings"],
+            "residual_max": result["residual_max"], "warnings": [*result["warnings"], *electrical["warnings"]],
+            "electrical": electrical,
             "warm_start": ({net.junctions[j].id: value for j, value in active_pressure.items()},
                            {path.id: float(flow) for path, flow in zip(net.paths, q, strict=True)})}
     if transport:
@@ -1184,18 +1029,21 @@ def _build_control_result(mode, elec, net, p, graph, lib, hp=None, lp=None,
             out["actions"].append("满桶待机：高压开关断开（压力达到断开值），泵断电；龙头放水使压力回落到恢复值以下后自启")
         else:
             out["actions"].append("泵断电：泵供电回路不导通（检查电脑板动作模式/继电器触点/接线）")
-    for rid, on in (elec["relay_closed"] if elec else {}).items():
-        out["actions"].append(f"继电器 {rid}：线圈{'通电→触点闭合' if on else '断电→触点断开'}")
+    for rid, on in elec["relay_closed"].items():
+        out["actions"].append(f"继电器 {rid}：触点{'闭合' if on else '断开'}")
     for cid, st in (elec["controller"] if elec else {}).items():
-        act = {"make_water": "制水", "flushing": "冲洗", "standby": "待机"}.get(st["action"], st["action"])
+        action = st["action"]
+        act = {"make_water": "制水", "flushing": "冲洗", "pure_flush": "纯水冲洗", "standby": "待机"}.get(str(action), action)
         if not st["input"]:
             out["actions"].append(f"电脑板 {cid}：DC 输入未接电源——输出全部无效")
         else:
             out["actions"].append(f"电脑板 {cid}：{act}模式（供电输出：{len(st['outputs_on'])} 路）")
     if oscillating:
         out["actions"].append("⚠ 控制状态振荡，见 warnings")
-    out["relay_closed"] = elec["relay_closed"] if elec else {}
-    out["controller"] = elec["controller"] if elec else {}
+    out["relay_closed"] = elec["relay_closed"]
+    out["controller"] = elec["controller"]
+    out["rule_states"] = elec["rule_states"]
+    out["warnings"].extend(elec["warnings"])
     return out
 
 

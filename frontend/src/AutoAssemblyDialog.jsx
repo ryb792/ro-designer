@@ -39,6 +39,7 @@ export default function AutoAssemblyDialog({ project, scene, onClose, onApply })
   const [error, setError] = useState('')
   const [selection, setSelection] = useState(null)
   const [view, setView] = useState({ preset: 'iso' })
+  const [showWires, setShowWires] = useState(false)
   const active = useRef(null)
 
   function endSearch() {
@@ -100,7 +101,7 @@ export default function AutoAssemblyDialog({ project, scene, onClose, onApply })
           <span>柜内 {assembly.cabinet.width} × {assembly.cabinet.height} × {assembly.cabinet.depth} mm</span>
         </div>
         <AssemblyViewport scene={currentScene} cabinet={assembly.cabinet} selection={selection} mode="select"
-          firstPort={null} workPoint={null} showWires={false} showFlow={true} view={view} onView={preset => setView({ preset })}
+          firstPort={null} workPoint={null} showWires={showWires} showFlow={true} view={view} onView={preset => setView({ preset })}
           onSelect={setSelection} onPort={noEdit} onAdd={noEdit} onTransform={noEdit} onWaypointMove={noEdit} />
       </section>
       <aside className="auto-assembly-inspection">
@@ -134,7 +135,11 @@ export default function AutoAssemblyDialog({ project, scene, onClose, onApply })
           {!hasChanges && !stale && <p className="cad-muted">本次搜索保留当前排布。</p>}
           {!counts.feasible && <p className="auto-assembly-note" role="status">还有几何问题待处理，可查看详情并手动调整草案。</p>}
           <AssemblyChecks scene={previewScene} showBend
-            onLocate={id => setSelection({ kind: previewScene.byId[id] ? 'component' : 'tube', id })} />
+            onLocate={id => {
+              const kind = previewScene.byId[id] ? 'component' : previewScene.routes[id] ? 'tube' : 'wire'
+              if (kind === 'wire') setShowWires(true)
+              setSelection({ kind, id })
+            }} />
         </>}
       </aside>
     </div>
