@@ -22,6 +22,7 @@ import CalibrationCenter from './CalibrationCenter.jsx'
 import ComponentModelLibrary from './ComponentModelLibrary.jsx'
 import WorkbenchDialog from './WorkbenchDialog.jsx'
 import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibration, undoCalibration } from './calibrationProject.js'
+import { separateSchematicNodes, suggestSchematicPosition } from './schematicLayout.js'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -99,6 +100,8 @@ export default function App() {
   const [selection, setSelection] = useState(null)
   const [firstPort, setFirstPort] = useState(null)
   const [schematicCancelCount, setSchematicCancelCount] = useState(0)
+  const [schematicArrangeCount, setSchematicArrangeCount] = useState(0)
+  const [schematicMap, setSchematicMap] = useState(false)
   const [workPoint, setWorkPoint] = useState(null)
   const [mode, setMode] = useState('select')
   const [layout, setLayout] = useState('3d')
@@ -301,8 +304,8 @@ export default function App() {
     const id = `n-${crypto.randomUUID()}`
     const placementSource = duplicate && assembly.placements[duplicate.id]
     const params = duplicate ? { ...duplicate.data.params } : Object.fromEntries(definition.params.map(param => [param.key, param.default]))
-    const node = { id, type: 'comp', selected: layout === '2d',
-      position: position2d || { x: 100 + 18 * (nodes.length % 10), y: 145 + 18 * (nodes.length % 8) },
+    const position = position2d && !duplicate ? position2d : suggestSchematicPosition(nodes, definition, position2d || undefined)
+    const node = { id, type: 'comp', selected: layout === '2d', position,
       data: { compId: type, params, compDef: definition } }
     const value = placementSource ? { ...structuredClone(placementSource), name: '', position: placementSource.position.map((axis, index) => axis + (index === 0 ? 35 : 0)) }
       : { position: (position3d || suggestPlacement(type, params, assembly.cabinet, scene.items)).map(axis => snap ? Math.round(axis / 5) * 5 : decimal(axis)),
@@ -321,6 +324,14 @@ export default function App() {
     if (!selectedNode) return
     const { x, y } = selectedNode.position
     addComponent(selectedNode.data.compId, null, { x: x + 40, y: y + 40 }, selectedNode)
+  }
+
+  function arrangeSchematic() {
+    commit(before => {
+      const arranged = separateSchematicNodes(before.nodes)
+      return arranged === before.nodes ? before : { ...before, nodes: arranged }
+    }, true, false)
+    setSchematicArrangeCount(count => count + 1)
   }
 
   function setNodes(update) {
@@ -795,6 +806,17 @@ export default function App() {
               aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Y Meta+Shift+Z"
               disabled={!future.current.length} onClick={() => restore(future, past)}>↷</button>
           </div>
+          {layout === '2d' && <>
+            <div className="cad-tools">
+              <button type="button" disabled={!nodes.length} onClick={arrangeSchematic} title="拉开重叠元件的二维间距">整理原理图</button>
+              {nodes.length > 5 && <button type="button" className={schematicMap ? 'active' : ''}
+                aria-pressed={schematicMap} onClick={() => setSchematicMap(show => !show)}>缩略图</button>}
+            </div>
+            <div aria-label="线路图例">
+              <span className="schematic-key"><i aria-hidden="true" />水路</span>
+              <span className="schematic-key electrical"><i aria-hidden="true" />电路</span>
+            </div>
+          </>}
           {layout === '3d' && <>
             <div className="cad-tools" aria-label="装配工具">
               {controls.map(([name, label, key]) => <button key={name} type="button" className={mode === name ? 'active' : ''}
@@ -811,7 +833,8 @@ export default function App() {
           <div className="canvas-wrap"><ReactFlowProvider><Canvas
             nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
             onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
-            cancelCount={schematicCancelCount} result={result} showResult />
+            cancelCount={schematicCancelCount} arrangeCount={schematicArrangeCount} showMap={schematicMap}
+            result={result} showResult />
           </ReactFlowProvider></div>
         </> : <AssemblyViewport
           scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}

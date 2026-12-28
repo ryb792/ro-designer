@@ -1,0 +1,110 @@
+.schematic-canvas {
+  --schematic-water: #207b8e;
+  --schematic-electrical: #a96f22;
+  background: #f1f6fa;
+}
+
+.schematic-node {
+  --component-ink: #416681;
+  --component-tint: #eaf2f8;
+  position: relative;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #b9cbd7, 0 2px 5px #22455816;
+  color: #21384d;
+}
+.schematic-node.cat-filter, .schematic-node.cat-ro { --component-ink: #176b78; --component-tint: #e3f3f3; }
+.schematic-node.cat-pump_valve { --component-ink: #325f9b; --component-tint: #ecf2fb; }
+.schematic-node.cat-electric { --component-ink: #875719; --component-tint: #faf0df; }
+.schematic-node.selected { box-shadow: inset 0 0 0 2px #1763a8, 0 0 0 3px #80b3e24d; }
+
+.schematic-node-heading {
+  position: absolute;
+  inset-inline: 9px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.schematic-node-symbol {
+  display: grid;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--component-tint);
+  color: var(--component-ink);
+}
+.schematic-node .node-name {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.schematic-port-label {
+  position: absolute;
+  pointer-events: none;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 15px;
+  font-weight: 650;
+  color: #225d69;
+}
+.schematic-port-label.port-label-elec { color: #805220; }
+.schematic-port-label.port-label-left { left: 11px; transform: translateY(-50%); }
+.schematic-port-label.port-label-right { right: 11px; transform: translateY(-50%); }
+.schematic-port-label.port-label-top { top: 7px; transform: translateX(-50%); }
+.schematic-port-label.port-label-bottom { bottom: 6px; transform: translateX(-50%); }
+
+.schematic-node .react-flow__handle.port {
+  width: 13px;
+  height: 13px;
+  background: var(--schematic-water);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #1f7182;
+}
+.schematic-node .react-flow__handle.port-elec {
+  background: #d39b46;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #9a6924;
+}
+.schematic-node .react-flow__handle.port-left { left: 0; transform: translate(-50%, -50%); }
+.schematic-node .react-flow__handle.port-right { right: 0; transform: translate(50%, -50%); }
+.schematic-node .react-flow__handle.port-top { top: 0; transform: translate(-50%, -50%); }
+.schematic-node .react-flow__handle.port-bottom { bottom: 0; transform: translate(-50%, 50%); }
+.schematic-node .react-flow__handle.port:hover,
+.schematic-node .react-flow__handle.port.connecting,
+.schematic-node .react-flow__handle.port.valid {
+  background: #115eae;
+  box-shadow: 0 0 0 2px #6faddd;
+  z-index: 5;
+}
+
+.schematic-node-detail {
+  position: absolute;
+  inset-inline: 9px;
+  overflow: hidden;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #455f75;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.schematic-node-detail.has-readings { background: #e8f3f4; color: #205d69; }
+.schematic-empty { position: absolute; top: 9%; inset-inline: 0; text-align: center; color: #48647e; pointer-events: none; }
+.schematic-key { display: inline-flex; align-items: center; gap: 6px; color: #486176; font-size: 11px; white-space: nowrap; }
+.schematic-key + .schematic-key { margin-left: 9px; }
+.schematic-key i { display: inline-block; width: 14px; border-top: 2px solid #258396; }
+.schematic-key.electrical i { border-top: 2px dashed #ad7626; }

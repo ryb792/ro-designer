@@ -1,102 +1,12 @@
 import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMode,
+import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMode, MarkerType,
          useReactFlow, useStoreApi, applyNodeChanges, applyEdgeChanges } from 'reactflow'
-import { CompArt } from './art.jsx'
+import { CompIcon } from './icons.jsx'
+import { getComponentFlow } from './componentFlow.js'
+import { schematicLayout } from './schematicLayout.js'
+import './schematic.css'
 
 const SIDE_POS = { left: Position.Left, right: Position.Right, bottom: Position.Bottom, top: Position.Top }
-
-// v2 图形的端口坐标（150×100 绝对坐标）：left/right=边缘 x=0/150，top/bottom=y=0/100
-const PORT_POS = {
-  inlet: { right: { x: 150, y: 50 } },
-  regulator: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  pp: { left: { x: 0, y: 35.5 }, right: { x: 150, y: 35.5 } },
-  udf: { left: { x: 0, y: 35.5 }, right: { x: 150, y: 35.5 } },
-  cto: { left: { x: 0, y: 35.5 }, right: { x: 150, y: 35.5 } },
-  uf: { left: { x: 0, y: 35.5 }, right: { x: 150, y: 35.5 } },
-  t33: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  ro_mem: { left: { x: 0, y: 53 }, perm: { x: 62, y: 100 }, conc: { x: 150, y: 53 } },
-  pump: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  ratio_valve: { left: { x: 0, y: 50 } },
-  flush_kit: { left: { x: 0, y: 50 } },
-  check_valve: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  solenoid_inlet: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  tee: { p1: { x: 0, y: 50 }, p2: { x: 150, y: 50 }, p3: { x: 75, y: 100 } },
-  elbow: { top: { x: 75, y: 0 }, right: { x: 150, y: 50 } },
-  union: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  reducer: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  ball_valve: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  pipe: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  tank: { top: { x: 92, y: 0 } },
-  faucet: { bottom: { x: 87, y: 100 } },
-  gauge: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  tds_probe: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 } },
-  high_switch: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 }, e1: { x: 67, y: 0 }, e2: { x: 83, y: 0 } },
-  low_switch: { left: { x: 0, y: 50 }, right: { x: 150, y: 50 }, e1: { x: 67, y: 0 }, e2: { x: 83, y: 0 } },
-  controller: { dc_plus: { x: 24, y: 30 }, dc_minus: { x: 24, y: 55 },
-                o_pump_p: { x: 140, y: 35 }, o_pump_m: { x: 140, y: 58 },
-                o_inlet_p: { x: 54, y: 100 }, o_inlet_m: { x: 80, y: 100 },
-                o_flush_p: { x: 63, y: 0 }, o_flush_m: { x: 87, y: 0 } },
-  power: { e_plus: { x: 150, y: 46 }, e_minus: { x: 150, y: 54 } },
-  relay: { c_plus: { x: 76, y: 0 }, c_minus: { x: 98, y: 0 }, com: { x: 72, y: 100 }, no: { x: 102, y: 100 } },
-}
-
-function portPos(compId, port) {
-  const t = (PORT_POS[compId] || {})[port.id]
-  if (t) return t
-  if (port.side === 'left') return { x: 0, y: 50 }
-  if (port.side === 'right') return { x: 150, y: 50 }
-  if (port.side === 'top') return { x: 75, y: 0 }
-  return { x: 75, y: 100 }
-}
-
-// 可见接头：水口=白色凸出快接头（杆+卡环），电端子=金色接线柱
-function PortStub({ x, y, side }) {
-  const fill = 'var(--card)', ring = 'var(--muted)', st = 'var(--viz-series-9)'
-  if (side === 'left') return (
-    <g>
-      <rect x="0" y={y - 3.5} width="11" height="7" rx="1.5" fill={fill} stroke={st} strokeWidth="1"/>
-      <rect x="11" y={y - 5} width="5" height="10" rx="1" fill={ring} stroke={st} strokeWidth="0.9"/>
-    </g>)
-  if (side === 'right') return (
-    <g>
-      <rect x="139" y={y - 3.5} width="11" height="7" rx="1.5" fill={fill} stroke={st} strokeWidth="1"/>
-      <rect x="134" y={y - 5} width="5" height="10" rx="1" fill={ring} stroke={st} strokeWidth="0.9"/>
-    </g>)
-  if (side === 'top') return (
-    <g>
-      <rect x={x - 3.5} y="0" width="7" height="11" rx="1.5" fill={fill} stroke={st} strokeWidth="1"/>
-      <rect x={x - 5} y="11" width="10" height="5" rx="1" fill={ring} stroke={st} strokeWidth="0.9"/>
-    </g>)
-  return (
-    <g>
-      <rect x={x - 3.5} y="89" width="7" height="11" rx="1.5" fill={fill} stroke={st} strokeWidth="1"/>
-      <rect x={x - 5} y="84" width="10" height="5" rx="1" fill={ring} stroke={st} strokeWidth="0.9"/>
-    </g>)
-}
-
-function TermStub({ x, y, side }) {
-  const gold = 'var(--viz-series-6)', deep = '#d97706'
-  if (side === 'left') return (
-    <g>
-      <rect x="0" y={y - 2} width="10" height="4" rx="1" fill={gold}/>
-      <circle cx="13" cy={y} r="3.4" fill={gold} stroke={deep} strokeWidth="0.9"/>
-    </g>)
-  if (side === 'right') return (
-    <g>
-      <rect x="140" y={y - 2} width="10" height="4" rx="1" fill={gold}/>
-      <circle cx="137" cy={y} r="3.4" fill={gold} stroke={deep} strokeWidth="0.9"/>
-    </g>)
-  if (side === 'top') return (
-    <g>
-      <rect x={x - 2} y="0" width="4" height="10" rx="1" fill={gold}/>
-      <circle cx={x} cy="13" r="3.4" fill={gold} stroke={deep} strokeWidth="0.9"/>
-    </g>)
-  return (
-    <g>
-      <rect x={x - 2} y="90" width="4" height="10" rx="1" fill={gold}/>
-      <circle cx={x} cy="87" r="3.4" fill={gold} stroke={deep} strokeWidth="0.9"/>
-    </g>)
-}
 
 // 参数摘要：挑 1~2 个关键参数显示在节点上
 function paramSummary(compDef, params) {
@@ -104,81 +14,71 @@ function paramSummary(compDef, params) {
     .filter(p => !['clog', 'tds_in', 'p_pre'].includes(p.key))
     .slice(0, 2)
     .map(p => {
-      const v = params[p.key]
+      const v = params[p.key] ?? p.default
       const opt = (p.options || []).find(o => String(o.value) === String(v))
       const txt = opt ? opt.label : (v === true ? '开' : v === false ? '关' : v)
-      return (txt === undefined || txt === '') ? null : `${p.label} ${txt}${p.unit || ''}`
+      return txt == null || txt === '' ? null : `${txt}${p.unit ? ` ${p.unit}` : ''}`
     })
     .filter(Boolean).join(' · ')
 }
 
+const compactPortNames = { '入（纯水侧）': '纯水入', '出（膜进水端）': '膜进水出' }
+
 const CompNode = memo(function CompNode({ data, selected }) {
   const { compDef, params, resultInfo } = data
-  const ports = compDef.ports || []
+  const { width, height, headerTop, footerTop, ports } = schematicLayout(compDef)
   const summary = paramSummary(compDef, params)
-  const hasResult = resultInfo && (resultInfo.pressure != null || resultInfo.q != null || resultInfo.tds != null)
+  const readings = resultInfo ? [
+    resultInfo.pressure == null ? null : `${resultInfo.pressure.toFixed(2)} bar`,
+    resultInfo.q == null || Math.abs(resultInfo.q) <= 1e-6 ? null : `${resultInfo.q.toFixed(2)} L/min`,
+    resultInfo.tds == null ? null : `TDS ${resultInfo.tds.toFixed(0)}`,
+  ].filter(Boolean).join(' · ') : ''
   return (
-    <div className={`comp-node cat-${compDef.category} ${selected ? 'selected' : ''}`}>
+    <div className={`comp-node schematic-node cat-${compDef.category}${selected ? ' selected' : ''}`}
+      style={{ width, height }}>
+      <div className="schematic-node-heading" style={{ top: headerTop }} title={compDef.name}>
+        <span className="schematic-node-symbol"><CompIcon icon={compDef.icon} color="currentColor" size={22} /></span>
+        <span className="node-name">{compDef.name}</span>
+      </div>
       {ports.map(p => {
-        const pos = portPos(compDef.id, p)
-        const style = p.side === 'left' || p.side === 'right' ? { top: pos.y } : { left: pos.x }
+        const vertical = p.side === 'left' || p.side === 'right'
+        const style = vertical ? { top: p.anchor } : { left: p.anchor }
+        const medium = p.elec ? '电气端子' : '水路端口'
+        const name = `${compDef.name} · ${medium} ${p.label}`
         return (
-          <Handle
-            key={p.id}
-            id={p.id}
-            type="source"
-            position={SIDE_POS[p.side] || Position.Right}
-            className={`port port-${p.side} ${p.elec ? 'port-elec' : ''}`}
-            style={style}
-          />
+          <React.Fragment key={p.id}>
+            <Handle id={p.id} type="source" position={SIDE_POS[p.side]}
+              className={`port port-${p.side}${p.elec ? ' port-elec' : ''}`}
+              aria-label={name} title={name} style={style} />
+            <span className={`schematic-port-label port-label-${p.side}${p.elec ? ' port-label-elec' : ''}`}
+              data-port-id={p.id} style={style} aria-hidden="true">
+              {compactPortNames[p.label] || p.label}
+            </span>
+          </React.Fragment>
         )
       })}
-      {hasResult && (
-        <div className="node-badges">
-          {resultInfo.pressure != null &&
-            <span className="badge bp">{resultInfo.pressure.toFixed(2)} bar</span>}
-          {resultInfo.q != null && Math.abs(resultInfo.q) > 1e-6 &&
-            <span className="badge bq">{resultInfo.q.toFixed(2)} L/min</span>}
-          {resultInfo.tds != null && resultInfo.tds > 0 &&
-            <span className="badge bt">TDS {resultInfo.tds.toFixed(0)}</span>}
-        </div>
-      )}
-      <svg viewBox="0 0 150 100" className="node-art" width="156" height="104">
-        <CompArt compId={compDef.id} />
-        {ports.map(p => {
-          const pos = portPos(compDef.id, p)
-          const lbl = (
-            <text key={p.id + ':lbl'} x={pos.x + (p.side === 'left' ? 8 : p.side === 'right' ? -8 : 14)}
-                  y={p.side === 'top' ? 9 : p.side === 'bottom' ? 92 : pos.y - 8}
-                  textAnchor={p.side === 'right' ? 'end' : 'middle'}
-                  fontSize="9.5" className="port-label">
-              {p.label}
-            </text>
-          )
-          return [
-            p.elec
-              ? <TermStub key={p.id} x={pos.x} y={pos.y} side={p.side} />
-              : <PortStub key={p.id} x={pos.x} y={pos.y} side={p.side} />,
-            lbl,
-          ]
-        })}
-      </svg>
-      <div className="node-cap">
-        <span className="node-name">{compDef.name}</span>
-        {summary && <span className="node-sub">{summary}</span>}
-      </div>
+      {(readings || summary) && <div className={`schematic-node-detail${readings ? ' has-readings' : ''}`}
+        style={{ top: footerTop }} title={readings || summary}>{readings || summary}</div>}
     </div>
   )
 })
 
 const nodeTypes = { comp: CompNode }
+const WATER_COLOR = '#258396'
+const ELECTRIC_COLOR = '#ad7626'
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
-                                 onSelect, cancelCount, result, showResult }) {
-  const { screenToFlowPosition } = useReactFlow()
+                                 onSelect, cancelCount, arrangeCount, showMap, result, showResult }) {
+  const { screenToFlowPosition, fitView } = useReactFlow()
   const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
   const cancelledConnection = useRef(false)
+
+  useEffect(() => {
+    if (!arrangeCount) return
+    const frame = requestAnimationFrame(() => fitView({ padding: 0.13, maxZoom: 1, duration: 200 }))
+    return () => cancelAnimationFrame(frame)
+  }, [arrangeCount, fitView])
 
   useLayoutEffect(() => {
     const { connectionClickStartHandle, connectionStartHandle, cancelConnection } = store.getState()
@@ -219,10 +119,24 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
     }
   }
 
+  const flowPaths = new Map(nodes.map(node => [node.id, getComponentFlow(node.data.compDef)]))
+  const styledEdges = edges.map(edge => {
+    const electrical = edge.data?.elec
+    const color = edge.selected ? '#115eae' : electrical ? ELECTRIC_COLOR : WATER_COLOR
+    const directed = flowPaths.get(edge.source)?.some(path => path.to === edge.sourceHandle)
+      || flowPaths.get(edge.target)?.some(path => path.from === edge.targetHandle)
+    return { ...edge, type: 'smoothstep', pathOptions: { borderRadius: 12, offset: 16 },
+      style: { ...edge.style, stroke: color, strokeWidth: edge.selected ? 2.8 : 2,
+        strokeDasharray: electrical ? '5 4' : undefined },
+      markerEnd: !electrical && directed
+        ? { type: MarkerType.ArrowClosed, color, width: 13, height: 13 } : undefined }
+  })
+
   return (
     <ReactFlow
+      className="schematic-canvas"
       nodes={nodes.map(decorate)}
-      edges={edges}
+      edges={styledEdges}
       onNodesChange={changes => setNodes(items => applyNodeChanges(changes, items))}
       onEdgesChange={changes => setEdges(items => applyEdgeChanges(changes, items))}
       onConnect={connection => { if (!cancelledConnection.current) onConnect(connection) }}
@@ -267,18 +181,18 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       nodeTypes={nodeTypes}
       connectionMode="loose"
       disableKeyboardA11y={true}
-      defaultEdgeOptions={{ type: 'default',
-                            style: { stroke: '#60a5fa', strokeWidth: 2.5 } }}
+      connectionLineStyle={{ stroke: WATER_COLOR, strokeWidth: 2 }}
       fitView
-      fitViewOptions={{ padding: 0.12, maxZoom: 0.85 }}
+      fitViewOptions={{ padding: 0.13, maxZoom: 1 }}
       proOptions={{ hideAttribution: true }}
       deleteKeyCode={null}
       minZoom={0.3}
       maxZoom={2.5}
     >
-      <Background gap={18} size={1} />
+      <Background gap={20} size={1.35} color="#cbd9e3" />
       <Controls showInteractive={false} />
-      <MiniMap pannable zoomable nodeStrokeWidth={3} />
+      {showMap && nodes.length > 5 && <MiniMap pannable zoomable nodeStrokeWidth={2} style={{ width: 140, height: 98 }} />}
+      {nodes.length === 0 && <p className="schematic-empty">从左侧添加元件，再连接对应端口</p>}
     </ReactFlow>
   )
 }

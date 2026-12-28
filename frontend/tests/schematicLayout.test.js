@@ -1,0 +1,46 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { defaultGraph } from '../src/defaultGraph.js'
+import { schematicLayout, separateSchematicNodes, suggestSchematicPosition } from '../src/schematicLayout.js'
+
+const { components } = JSON.parse(readFileSync(new URL('../../backend/data/components.json', import.meta.url), 'utf8'))
+const definitions = new Map(components.map(definition => [definition.id, definition]))
+
+test('all catalogue ports retain their IDs and sides with individually selectable spacing', () => {
+  for (const definition of components) {
+    const layout = schematicLayout(definition)
+    assert.equal(layout.ports.length, definition.ports.length, definition.id)
+    for (const port of definition.ports) {
+      assert.equal(layout.ports.find(candidate => candidate.id === port.id)?.side, port.side, `${definition.id}:${port.id}`)
+    }
+    for (const side of ['left', 'right', 'top', 'bottom']) {
+      const anchors = layout.ports.filter(port => port.side === side).map(port => port.anchor)
+      assert(anchors.every((anchor, i) => !i || anchor - anchors[i - 1] >= 20), `${definition.id}:${side}`)
+    }
+  }
+})
+
+test('reference scheme and successive palette additions reserve space for cards and handles', () => {
+  const sample = defaultGraph().nodes.map(node => ({ ...node,
+    data: { ...node.data, compDef: definitions.get(node.data.compId) } }))
+  assert.strictEqual(separateSchematicNodes(sample), sample)
+  const placed = []
+  for (const compDef of components) {
+    placed.push({ data: { compDef }, position: suggestSchematicPosition(placed, compDef) })
+  }
+  assert.strictEqual(separateSchematicNodes(placed), placed)
+})
+
+test('organizing overlaps preserves other cards and never changes scheme data', () => {
+  const compDef = definitions.get('controller')
+  const first = { id: 'first', data: { compDef }, position: { x: 100, y: 100 } }
+  const second = { ...first, id: 'second', position: { x: 110, y: 110 } }
+  const third = { ...first, id: 'third', position: { x: 300, y: 110 } }
+  const arranged = separateSchematicNodes([first, second, third])
+  assert.strictEqual(arranged[0], first)
+  assert.strictEqual(arranged[2], third)
+  assert.notDeepEqual(arranged[1].position, second.position)
+  assert.strictEqual(arranged[1].data, second.data)
+  assert.strictEqual(separateSchematicNodes(arranged), arranged)
+})
