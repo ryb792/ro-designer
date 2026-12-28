@@ -3,7 +3,7 @@ import { ReactFlowProvider, addEdge } from 'reactflow'
 import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles, evaluateCalibration } from './api.js'
 import { deleteComponentModel, getComponentModels, saveComponentModels } from './api.js'
 import { captureAssemblyViews } from './assemblyCapture.js'
-import { buildAssembly, edgeId, lockedAssemblyComponentIds, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
+import { buildAssembly, edgeId, lockedAssemblyComponentIds, makeAssembly, simulationGraph, suggestPlacement, utilityConnectionPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
 import AssemblyViewport from './AssemblyViewport.jsx'
 import { defaultGraph } from './defaultGraph.js'
@@ -55,6 +55,7 @@ function fromGraph(graph, lib, sample = false) {
   const assembly = makeAssembly(nodes, sample, graph.assembly)
   const validEdges = new Set(edges.map(edge => edge.id))
   assembly.tubes = Object.fromEntries(Object.entries(assembly.tubes).filter(([id]) => validEdges.has(id)))
+  if (assembly.routeOrder) assembly.routeOrder = assembly.routeOrder.filter(id => validEdges.has(id))
   return { nodes, edges, assembly }
 }
 
@@ -80,11 +81,14 @@ function makeSample(lib) {
 function tidy(project) {
   const ids = new Set(project.nodes.map(node => node.id))
   const edges = project.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target))
-  if (edges.length === project.edges.length && Object.keys(project.assembly.placements).every(id => ids.has(id))) return project
+  const order = project.assembly.routeOrder
   const edgeIds = new Set(edges.map(edge => edge.id))
+  if (edges.length === project.edges.length && Object.keys(project.assembly.placements).every(id => ids.has(id))
+    && (!order || order.every(id => edgeIds.has(id)))) return project
   return { ...project, edges, assembly: { ...project.assembly,
     placements: Object.fromEntries(Object.entries(project.assembly.placements).filter(([id]) => ids.has(id))),
     tubes: Object.fromEntries(Object.entries(project.assembly.tubes).filter(([id]) => edgeIds.has(id))),
+    ...(order ? { routeOrder: order.filter(id => edgeIds.has(id)) } : {}),
   } }
 }
 
@@ -313,9 +317,10 @@ export default function App() {
     const position = position2d && !duplicate ? position2d : suggestSchematicPosition(nodes, definition, position2d || undefined)
     const node = { id, type: 'comp', selected: layout === '2d', position,
       data: { compId: type, params, compDef: definition } }
+    const utility = !position3d && !placementSource ? utilityConnectionPlacement(type, params, {}, assembly.cabinet) : null
     const value = placementSource ? { ...structuredClone(placementSource), name: '', position: placementSource.position.map((axis, index) => axis + (index === 0 ? 35 : 0)) }
-      : { position: (position3d || suggestPlacement(type, params, assembly.cabinet, scene.items)).map(axis => snap ? Math.round(axis / 5) * 5 : decimal(axis)),
-        rotation: [0, 0, 0], dimensions: {}, name: '', mount: type === 'faucet' ? 'countertop' : 'free' }
+      : { position: (position3d || utility?.position || suggestPlacement(type, params, assembly.cabinet, scene.items)).map(axis => snap ? Math.round(axis / 5) * 5 : decimal(axis)),
+        rotation: utility?.rotation || [0, 0, 0], dimensions: {}, name: '', mount: type === 'faucet' ? 'countertop' : 'free' }
     if (placementSource) delete value.pinned
     commit(before => {
       const base = layout === '2d' ? clearSchematicSelection(before) : before

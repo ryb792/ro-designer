@@ -19,6 +19,10 @@ export default function AssemblyViewport(props) {
   const latest = useRef(props)
   latest.current = props
   const [error, setError] = useState('')
+  const [serviceTarget, setServiceTarget] = useState(null)
+  const selectedItem = selection?.kind === 'component' ? scene.byId[selection.id] : null
+  const hasServiceSpace = Boolean(selectedItem?.spec.serviceVolumes?.length)
+  const showServiceSpace = hasServiceSpace && serviceTarget?.id === selectedItem.id && serviceTarget.mode === mode
 
   useLayoutEffect(() => {
     const element = host.current
@@ -247,12 +251,12 @@ export default function AssemblyViewport(props) {
     clearGroup(components)
     clearGroup(pipeGroup)
     groups.clear()
-    const models = populateAssemblyModels(components, scene, { selection, showFlow })
+    const models = populateAssemblyModels(components, scene, { selection, showFlow, showServiceSpace })
     for (const [id, model] of models.groups) groups.set(id, model)
     populateAssemblyRoutes(pipeGroup, scene, { selection, showWires })
     current.setBounds(models.bounds.expandByObject(pipeGroup))
     requestRender()
-  }, [scene, cabinet, selection, showWires, showFlow])
+  }, [scene, cabinet, selection, showWires, showFlow, showServiceSpace])
 
   useLayoutEffect(() => {
     const current = engine.current
@@ -291,7 +295,7 @@ export default function AssemblyViewport(props) {
       }
     }
     requestRender()
-  }, [scene, selection, mode, workPoint, snap, showWires, showFlow])
+  }, [scene, selection, mode, workPoint, snap, showWires, showFlow, showServiceSpace])
 
   useEffect(() => {
     if (view) engine.current?.setView(view.preset)
@@ -299,7 +303,6 @@ export default function AssemblyViewport(props) {
 
   useEffect(() => { engine.current?.requestRender() })
 
-  const selectedItem = selection?.kind === 'component' ? scene.byId[selection.id] : null
   const portItems = mode === 'connect' ? scene.items : selectedItem ? [selectedItem] : []
   function markerRef(key, point, owner) {
     return element => {
@@ -331,6 +334,13 @@ export default function AssemblyViewport(props) {
           <button key={id} className={view?.preset === id || (!view && id === 'iso') ? 'active' : ''}
             onClick={() => onView(id)}>{name}</button>
         ))}
+        {hasServiceSpace && (
+          <button type="button" className="cad-service-toggle" aria-pressed={showServiceSpace}
+            title="显示选中元件的拆装空间（琥珀色虚线）"
+            onClick={() => setServiceTarget(showServiceSpace ? null : { id: selectedItem.id, mode })}>
+            拆装空间
+          </button>
+        )}
       </div>
     </div>
   )

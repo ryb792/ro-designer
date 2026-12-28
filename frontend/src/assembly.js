@@ -8,6 +8,7 @@ export const DEFAULT_CABINET = { width: 760, height: 650, depth: 520 }
 export const DIMENSION_KEYS = ['width', 'height', 'depth']
 const radians = Math.PI / 180
 const axes = ['X', 'Y', 'Z']
+const wallNames = [['柜体左侧壁', '柜体右侧壁'], ['柜底', '柜顶'], ['柜体后壁', '柜体前沿']]
 const tubeKey = diameter => diameter === 9.525 ? 'threeEighths' : diameter === 6 ? 'sixMillimeter' : 'quarter'
 
 export const edgeId = (s, sp, t, tp) => JSON.stringify([s, sp, t, tp])
@@ -38,11 +39,12 @@ export function makeAssembly(nodes, templateLayout = false, previous = {}) {
         rotation: triple(saved.rotation, sample?.rotation || fallback.rotation),
         dimensions: saved.dimensions && typeof saved.dimensions === 'object' ? saved.dimensions : {},
         name: typeof saved.name === 'string' ? saved.name : '',
-        mount: saved.mount === 'countertop' || (!saved.mount && sample?.mount === 'countertop') ? 'countertop' : 'free',
+        mount: saved.mount === 'countertop' || (!saved.mount && node.data?.compId === 'faucet') ? 'countertop' : 'free',
         ...(saved.pinned === true ? { pinned: true } : {}),
       }]
     })),
     tubes: previous?.tubes && typeof previous.tubes === 'object' ? previous.tubes : {},
+    ...(Array.isArray(previous?.routeOrder) ? { routeOrder: [...new Set(previous.routeOrder.filter(id => typeof id === 'string'))] } : {}),
     ...(previous?.reserveServiceSpace === true ? { reserveServiceSpace: true } : {}),
     obstructions: (Array.isArray(previous?.obstructions) ? previous.obstructions : [])
       .filter(item => item && typeof item.id === 'string')
@@ -56,6 +58,19 @@ export function makeAssembly(nodes, templateLayout = false, previous = {}) {
 
 export function positive(value, fallback) {
   return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+export function utilityConnectionPlacement(type, params, dimensions, cabinet) {
+  const inlet = type === 'inlet'
+  if (!inlet && type !== 'drain_outlet' && type !== 'drain_saddle') return null
+  const { size } = getComponentSpec(type, params, dimensions)
+  const rearGap = 8
+  const frontToBack = size[inlet ? 0 : 2]
+  return {
+    position: [0, inlet ? Math.max(0, (cabinet.height - size[1]) / 2) : 0,
+      -cabinet.depth / 2 + frontToBack / 2 + rearGap],
+    rotation: inlet ? [0, -90, 0] : [0, 0, 0],
+  }
 }
 
 export function suggestPlacement(type, params, cabinet, items) {
@@ -187,7 +202,11 @@ function walls(cabinet) {
     const below = [...hi], above = [...lo]
     below[i] = min[i]
     above[i] = max[i]
-    return [{ id: `柜体 ${axis}− 边界`, min: lo, max: below }, { id: `柜体 ${axis}+ 边界`, min: above, max: hi }]
+    const low = { id: `柜体 ${axis}− 边界`, name: wallNames[i][0], min: lo, max: below,
+      cabinetBoundary: { axis: i, direction: -1, position: min[i] } }
+    const high = { id: `柜体 ${axis}+ 边界`, name: wallNames[i][1], min: above, max: hi,
+      cabinetBoundary: { axis: i, direction: 1, position: max[i] } }
+    return [low, high]
   })
 }
 
@@ -225,6 +244,10 @@ export function buildAssembly(nodes, edges, assembly) {
     water.push({ edge, start, end, name, settings })
   }
 
+  if (assembly.routeOrder?.length) {
+    const priority = new Map(assembly.routeOrder.map((id, index) => [id, index]))
+    water.sort((first, second) => (priority.get(first.edge.id) ?? priority.size) - (priority.get(second.edge.id) ?? priority.size))
+  }
   const reserved = water.map(({ edge, name, settings }) =>
     settings?.lock ? tubeLockObstacle(settings.lock, edge.id, name) : null).filter(Boolean)
   const routed = []
@@ -260,7 +283,8 @@ export function buildAssembly(nodes, edges, assembly) {
   }
 
   diagnostics.push(...inspectAssembly(items, assembly.cabinet, obstructions))
-  return { items, byId, routes, wires, diagnostics, obstructions }
+  const routesInDiagramOrder = Object.fromEntries(edges.filter(edge => routes[edge.id]).map(edge => [edge.id, routes[edge.id]]))
+  return { items, byId, routes: routesInDiagramOrder, wires, diagnostics, obstructions }
 }
 
 export function simulationGraph(graph, routes) {

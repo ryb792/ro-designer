@@ -8,6 +8,7 @@ export const TUBE_PROFILES = {
 
 const EPS = 1e-6
 const ARC_ERROR = 0.075
+const CORRIDOR_ATTEMPTS = 128
 const AXES = [0, 1, 2]
 const ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
 const LEADS = [[1, 1], [2, 2], [1, 2], [2, 1], [0.5, 0.5], [3, 3], [1, 3], [3, 1]]
@@ -267,7 +268,7 @@ function checkCollisions(geometry, start, end, obstacles, bodyRadius, clearance)
       const localFrom = obstacle.toLocal ? obstacle.toLocal(from) : from
       const localTo = obstacle.toLocal ? obstacle.toLocal(to) : to
       if (capsuleHitsBox(localFrom, localTo, obstacle.min, obstacle.max, margin)) {
-        return `管路与${obstacle.name || '元件或机箱'}的间隙不足`
+        return `管路与${obstacle.name || (obstacle.cabinetBoundary && obstacle.id) || '元件或机箱'}的间隙不足`
       }
     }
   }
@@ -315,6 +316,60 @@ function detourCoordinates(a, b, axis, obstacles, radius, margin) {
   return [...new Set(coordinates)].sort((x, y) => Math.abs(x - (lo + hi) / 2) - Math.abs(y - (lo + hi) / 2)).slice(0, 12)
 }
 
+function twoAxisCorridors(start, end, leads, obstacles, radius, margin) {
+  const candidates = []
+  const doubleBend = 2 * radius - EPS
+  for (const [a, b] of leads.slice(0, 4)) {
+    const offsets = AXES.map(axis => detourCoordinates(a, b, axis, obstacles, radius, margin)
+      .filter(value => Math.min(Math.abs(value - a[axis]), Math.abs(value - b[axis])) >= doubleBend)
+      .slice(0, 6))
+    for (const bridge of AXES) {
+      if (Math.abs(b[bridge] - a[bridge]) < doubleBend) continue
+      const [x, y] = AXES.filter(axis => axis !== bridge)
+      for (const xPosition of offsets[x]) {
+        for (const yPosition of offsets[y]) {
+          const length = distance(start.position, a) + distance(end.position, b) + Math.abs(b[bridge] - a[bridge])
+            + Math.abs(xPosition - a[x]) + Math.abs(xPosition - b[x])
+            + Math.abs(yPosition - a[y]) + Math.abs(yPosition - b[y])
+          candidates.push({ a, b, x, y, xPosition, yPosition, length })
+        }
+      }
+    }
+  }
+  return candidates.sort((a, b) => a.length - b.length).slice(0, CORRIDOR_ATTEMPTS / 4)
+}
+
+function corridorCorners(point, corridor) {
+  const { x, y, xPosition, yPosition } = corridor
+  const xFirst = [...point]
+  xFirst[x] = xPosition
+  const yFirst = [...point]
+  yFirst[y] = yPosition
+  const both = [...xFirst]
+  both[y] = yPosition
+  return [[xFirst, both], [yFirst, both]]
+}
+
+function cabinetApproachIssue(port, opposite, label, obstacles, radius, margin) {
+  for (const obstacle of obstacles) {
+    const wall = obstacle.cabinetBoundary
+    if (!wall) continue
+    const initialHeading = port.normal[wall.axis] * wall.direction
+    if (initialHeading <= EPS) continue
+    const finalHeading = Math.max(0, -opposite.normal[wall.axis] * wall.direction)
+    // A tube must travel outward before changing its heading. The fastest
+    // turn allowed by the profile still consumes this wall-normal distance.
+    const lateral = heading => Math.sqrt(Math.max(0, 1 - heading ** 2))
+    const turn = radius * Math.max(0, lateral(finalHeading) - lateral(initialHeading))
+    const required = port.straightLength * initialHeading + turn + margin
+    const room = (wall.position - port.position[wall.axis]) * wall.direction
+    if (room + EPS < required) {
+      return `${label}接口朝向${obstacle.name || obstacle.id}，距该边界 ${millimeters(room)}，出管和转向至少需要 ${millimeters(required)}`
+    }
+  }
+  return ''
+}
+
 export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] }) {
   const radius = profile?.minBendRadius
   const diameter = profile?.outerDiameter
@@ -342,6 +397,12 @@ export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] 
   end = preparePort(end)
   const bodyRadius = diameter / 2
   const obstaclesToCheck = obstacles.map(prepareObstacle).filter(Boolean)
+  if (!manual) {
+    const margin = bodyRadius + clearance
+    const wallIssue = cabinetApproachIssue(start, end, '起点', obstaclesToCheck, radius, margin)
+      || cabinetApproachIssue(end, start, '终点', obstaclesToCheck, radius, margin)
+    if (wallIssue) return invalid(`${wallIssue}。请移开或旋转该元件。`)
+  }
   let best = null
   let preview = null
   let issue = ''
@@ -407,10 +468,21 @@ export function solveTubeRoute({ start, end, profile, waypoints, obstacles = [] 
         }
       }
     }
+    if (!best) {
+      for (const corridor of twoAxisCorridors(start, end, leads, obstaclesToCheck, radius, bodyRadius + clearance)) {
+        const { a, b } = corridor
+        for (const entry of corridorCorners(a, corridor)) {
+          for (const exit of corridorCorners(b, corridor)) {
+            tryRoute([start.position, a, ...entry, ...exit.toReversed(), b, end.position])
+          }
+        }
+        if (best) break
+      }
+    }
   }
   if (!best) {
-    const detail = issue || '可用空间不足'
-    return invalid(manual ? detail : `未找到可安装的路径。${detail}。请调整元件位置或手动设置路径点。`, preview)
+    const detail = issue || '接口朝向使候选路径无法直进直出'
+    return invalid(manual ? detail : `当前摆位的自动搜索未找到可安装路径。${preview ? '最接近的候选中，' : ''}${detail}。可调整接口朝向、位置或路径点。`, preview)
   }
   return {
     valid: true,

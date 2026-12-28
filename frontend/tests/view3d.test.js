@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Box3, PerspectiveCamera, Vector3 } from 'three'
+import { Box3, Group, PerspectiveCamera, Raycaster, Vector3 } from 'three'
+import { buildAssembly, makeAssembly } from '../src/assembly.js'
 import { createAssemblyViewCamera } from '../src/assemblyCapture.js'
+import { clearGroup, populateAssemblyModels } from '../src/assemblyScene.js'
 import { assemblyPointerMode, frameBox } from '../src/view3d.js'
 
 const presets = [[0.78, 0.55, 1], [0, 1, 0.001], [0, 0, 1], [1, 0, 0]]
@@ -14,6 +16,34 @@ test('camera drag gestures take priority over component selection and transforms
   }
   assert.equal(assemblyPointerMode({ button: 1 }), 'camera')
   assert.equal(assemblyPointerMode({ button: 2 }), 'ignore')
+})
+
+test('a selected RO membrane frames the housing while its removal space remains an optional overlay', () => {
+  const node = { id: 'membrane', data: { compId: 'ro_mem', params: { gpd: 600 } } }
+  const assembly = makeAssembly([node], false, { placements: { membrane: { position: [0, 30, 0] } } })
+  const scene = buildAssembly([node], [], assembly)
+  assert.deepEqual(scene.byId.membrane.spec.size, [359, 97, 97])
+  assert.ok(scene.diagnostics.some(issue => issue.message.includes('RO 膜抽取空间超出柜内')))
+
+  const selection = { kind: 'component', id: node.id }
+  const group = new Group()
+  const normal = populateAssemblyModels(group, scene, { selection })
+  const outline = normal.groups.get(node.id).children.filter(child => child.isLineSegments)
+  assert.equal(outline.length, 1)
+  assert.deepEqual(new Box3().setFromObject(outline[0]).getSize(new Vector3()).toArray(), [359, 97, 97])
+  assert.deepEqual(normal.bounds.getSize(new Vector3()).toArray(), [371, 97, 97])
+  clearGroup(group)
+
+  const open = populateAssemblyModels(group, scene, { selection, showServiceSpace: true })
+  const overlays = open.groups.get(node.id).children.filter(child => child.isLineSegments)
+  assert.equal(overlays.length, 2)
+  const service = overlays.find(child => child.material.isLineDashedMaterial)
+  assert.ok(service)
+  assert.ok(new Box3().setFromObject(service).min.x < -500)
+  const ray = new Raycaster(new Vector3(-520.55, 30, 100), new Vector3(0, 0, -1))
+  assert.deepEqual(ray.intersectObject(service), [])
+  assert.ok(open.bounds.equals(normal.bounds))
+  clearGroup(group)
 })
 
 function assertFits(bounds, aspect, direction) {

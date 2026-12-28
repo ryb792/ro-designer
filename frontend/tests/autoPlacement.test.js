@@ -97,3 +97,15 @@ test('an existing invalid lock remains intact when a smaller cabinet requires re
   assert.equal(plan.metrics.feasible, false)
   assert(plan.diagnostics.some(issue => issue.message.includes('已锁定管路待复核')))
 })
+
+test('cabinet utility defaults respect a manually fixed inlet and use the floor by the rear wall', () => {
+  const nodes = [node('measured-inlet', 'inlet'), node('drain', 'drain_outlet')]
+  const cabinet = { width: 630, height: 540, depth: 420 }
+  const assembly = makeAssembly(nodes, false, { cabinet, placements: {
+    'measured-inlet': { position: [50, 205, -95], rotation: [0, 0, 0], pinned: true },
+  } })
+  const plan = planAutomaticAssembly(nodes, [], assembly)
+  assert(plan.metrics.feasible)
+  assert.deepEqual(plan.assembly.placements['measured-inlet'], assembly.placements['measured-inlet'])
+  assert.deepEqual(plan.assembly.placements.drain.position, [0, 0, -172])
+})

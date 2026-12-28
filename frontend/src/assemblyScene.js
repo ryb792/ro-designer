@@ -96,10 +96,13 @@ function buildCabinet(group, cabinet, faucets) {
   }
 }
 
-function highlightBox(min, max, color) {
+function highlightBox(min, max, color, dashed = false) {
   const size = new Vector3(...max).sub(new Vector3(...min))
   const geometry = new BoxGeometry(...size.toArray())
-  const lines = new LineSegments(new EdgesGeometry(geometry), new LineBasicMaterial({ color }))
+  const material = dashed ? new LineDashedMaterial({ color, dashSize: 9, gapSize: 5 }) : new LineBasicMaterial({ color })
+  const lines = new LineSegments(new EdgesGeometry(geometry), material)
+  if (dashed) lines.computeLineDistances()
+  lines.raycast = () => {}
   geometry.dispose()
   lines.position.copy(new Vector3(...min).add(new Vector3(...max)).multiplyScalar(0.5))
   return lines
@@ -133,7 +136,7 @@ export function populateAssemblyFurniture(group, scene, cabinet) {
   buildObstructions(group, scene.obstructions)
 }
 
-export function populateAssemblyModels(group, scene, { selection, showFlow, showWarnings = true } = {}) {
+export function populateAssemblyModels(group, scene, { selection, showFlow, showServiceSpace = false, showWarnings = true } = {}) {
   const bounds = new Box3()
   const groups = new Map()
   const warningIds = new Set(showWarnings ? scene.diagnostics.flatMap(issue => [issue.id, issue.otherId]) : [])
@@ -147,8 +150,8 @@ export function populateAssemblyModels(group, scene, { selection, showFlow, show
     const active = selection?.kind === 'component' && selection.id === item.id
     if (active) {
       model.add(highlightBox(item.bounds.min, item.bounds.max, '#0d77d2'))
-      for (const volume of item.spec.serviceVolumes || []) {
-        model.add(highlightBox(volume.min, volume.max, '#a0751d'))
+      if (showServiceSpace) for (const volume of item.spec.serviceVolumes || []) {
+        model.add(highlightBox(volume.min, volume.max, '#a0751d', true))
       }
     } else if (warningIds.has(item.id)) {
       model.add(highlightBox(item.bounds.min, item.bounds.max, '#d16c2d'))

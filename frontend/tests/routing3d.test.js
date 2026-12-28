@@ -91,6 +91,45 @@ test('automatic routes detour around a blocked straight connection', () => {
   assert.equal(sameRoute.length, route.length)
 })
 
+test('automatic routing finds a three-dimensional corridor around perpendicular obstructions', () => {
+  const obstacles = [
+    { name: '纵向障碍', min: [90, -190, -35], max: [125, 190, 35] },
+    { name: '横向障碍', min: [140, -35, -190], max: [175, 35, 190] },
+  ]
+  for (const axis of [1, 2]) {
+    const lower = [500, 500, 500]
+    lower[axis] = -177
+    const upper = [-500, -500, -500]
+    upper[axis] = 177
+    obstacles.push({ min: [-500, -500, -500], max: lower }, { min: upper, max: [500, 500, 500] })
+  }
+
+  const connection = { ...line, obstacles }
+  const { route, lock } = lockedRoute(connection)
+  assert.equal(route.minBendRadius, profile.minBendRadius)
+  assert.ok(route.points.some(([x, y, z], index) => {
+    const next = route.points[index + 1]
+    return x < 90 && next?.[0] > 175 && Math.abs(y) > 35 && Math.abs(z) > 35
+      && next[1] === y && next[2] === z
+  }))
+  assert.equal(validateTubeLock({ ...connection, lock }).valid, true)
+})
+
+test('a port pointed into a sidewall reports the measured shortfall before searching', () => {
+  const obstacles = [{ id: '柜体左壁', min: [-1000, -1000, -1000], max: [-380, 1000, 1000],
+    cabinetBoundary: { axis: 0, direction: -1, position: -380 } }]
+  const start = port([-345.1, 477.5, 137.36], [-1, 0, 0], { straightLength: 12 })
+  const end = port([-362.7, 477.5, 84.72], [0, 0, 1])
+  const route = solveTubeRoute({ start, end, profile, obstacles })
+  assert.equal(route.valid, false)
+  assert.match(route.issues[0], /起点接口朝向柜体左壁.*34\.9 mm.*41\.5\d mm/)
+  assert.equal(route.cutLength, null)
+  const straight = solveTubeRoute({ ...line, obstacles: [{ min: [325, -1000, -1000], max: [1000, 1000, 1000],
+    cabinetBoundary: { axis: 0, direction: 1, position: 325 } }] })
+  assert.equal(straight.valid, true)
+  assert.equal(straight.length, 300)
+})
+
 test('manual path checks an obstacle on the arc and preserves its edited corners', () => {
   const waypoints = [[100, 0, 0]]
   const route = solveTubeRoute({

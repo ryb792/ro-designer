@@ -65,6 +65,7 @@
   background: #fff; border: 1px solid #dbe3ec; border-radius: 8px; box-shadow: 0 2px 9px #192d4112;
 }
 .cad-views button { border-color: transparent; padding: 3px 7px; white-space: nowrap; font-size: 11px; }
+.cad-views .cad-service-toggle[aria-pressed=true] { color: #805614; background: #fff2d9; border-color: #e4cb9d; }
 .cad-port {
   position: absolute; width: 11px; height: 11px; padding: 0; transform: translate(-50%, -50%);
   background: #128f9c; border: 2px solid #fff; border-radius: 100%; box-shadow: 0 0 0 1px #196072;
