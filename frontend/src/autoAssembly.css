@@ -1,0 +1,27 @@
+.auto-assembly-dialog { width: min(1180px, calc(100vw - 32px)); }
+.auto-assembly-dialog .workbench-dialog-body { padding: 0; }
+.auto-assembly-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 36%); min-height: 440px; }
+.auto-assembly-viewport { display: flex; flex-direction: column; min-width: 0; background: #f4f7fa; }
+.auto-assembly-toolbar {
+  display: flex; align-items: baseline; gap: 6px 10px; flex-wrap: wrap;
+  padding: 10px 14px; background: #edf4f8; border-bottom: 1px solid var(--border); color: #365976;
+}
+.auto-assembly-toolbar span { font-size: 11px; }
+.auto-assembly-inspection { padding: 12px 14px; max-height: min(66vh, 680px); overflow: auto; border-left: 1px solid var(--border); }
+.auto-assembly-inspection .cad-inspector { margin-top: 11px; }
+.auto-assembly-pin-list { display: grid; gap: 3px; max-height: 145px; overflow: auto; }
+.auto-assembly-pin-list label { display: flex; gap: 6px; align-items: center; min-height: 23px; font-size: 12px; }
+.auto-assembly-pin-list input { width: auto; margin: 0; }
+.auto-assembly-pin-list small { margin-left: auto; color: #875c28; white-space: nowrap; }
+.auto-assembly-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 10px 0; }
+.auto-assembly-metrics > div { display: grid; gap: 3px; padding: 7px; border-radius: 5px; background: #eff5f9; }
+.auto-assembly-metrics dt { font-size: 11px; color: #4c647b; }
+.auto-assembly-metrics dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.auto-assembly-note { padding: 7px; background: #fff4df; border-radius: 4px; color: #824c17; font-size: 12px; }
+.auto-assembly-actions, .auto-assembly-actions > div { display: flex; gap: 6px; }
+.auto-assembly-actions { justify-content: space-between; padding: 11px 15px; border-top: 1px solid var(--border); }
+@media (max-width: 730px) {
+  .auto-assembly-body { grid-template-columns: 1fr; }
+  .auto-assembly-viewport { min-height: 320px; }
+  .auto-assembly-inspection { max-height: none; border-left: none; }
+}

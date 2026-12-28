@@ -1,7 +1,7 @@
 import { Box3, Euler, Matrix4, Quaternion, Vector3 } from 'three'
 import { OBB } from 'three/addons/math/OBB.js'
-import { getComponentSpec } from './components3d.js'
-import { solveTubeRoute, tubeLockObstacle, TUBE_PROFILES, validateTubeLock } from './routing3d.js'
+import { getComponentSpec } from './componentDimensions.js'
+import { solveTubeRoute, tubeLockObstacle, tubeOccupiesVolume, TUBE_PROFILES, validateTubeLock } from './routing3d.js'
 import { samplePlacements } from './sampleAssembly.js'
 
 export const DEFAULT_CABINET = { width: 760, height: 650, depth: 520 }
@@ -11,6 +11,10 @@ const axes = ['X', 'Y', 'Z']
 const tubeKey = diameter => diameter === 9.525 ? 'threeEighths' : diameter === 6 ? 'sixMillimeter' : 'quarter'
 
 export const edgeId = (s, sp, t, tp) => JSON.stringify([s, sp, t, tp])
+
+export function lockedAssemblyComponentIds(edges, assembly) {
+  return new Set(edges.filter(edge => assembly.tubes?.[edge.id]?.lock).flatMap(edge => [edge.source, edge.target]))
+}
 
 const triple = (value, fallback) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite)
   ? value : fallback
@@ -35,9 +39,11 @@ export function makeAssembly(nodes, templateLayout = false, previous = {}) {
         dimensions: saved.dimensions && typeof saved.dimensions === 'object' ? saved.dimensions : {},
         name: typeof saved.name === 'string' ? saved.name : '',
         mount: saved.mount === 'countertop' || (!saved.mount && sample?.mount === 'countertop') ? 'countertop' : 'free',
+        ...(saved.pinned === true ? { pinned: true } : {}),
       }]
     })),
     tubes: previous?.tubes && typeof previous.tubes === 'object' ? previous.tubes : {},
+    ...(previous?.reserveServiceSpace === true ? { reserveServiceSpace: true } : {}),
     obstructions: (Array.isArray(previous?.obstructions) ? previous.obstructions : [])
       .filter(item => item && typeof item.id === 'string')
       .map(item => ({
@@ -71,7 +77,7 @@ export function suggestPlacement(type, params, cabinet, items) {
   return [0, 0, Math.min(front, Math.max(0, limitZ))]
 }
 
-function assemblyItem(node, placement, cabinet) {
+export function assemblyItem(node, placement, cabinet) {
   const spec = getComponentSpec(node.data.compId, node.data.params, placement.dimensions)
   if (!spec) return null
   const countertop = spec.mountingHeight != null && placement.mount === 'countertop'
@@ -111,6 +117,67 @@ function orientedBox(bounds, transform, tolerance = shrink) {
   return oriented
 }
 
+export function cabinetInterior({ width, height, depth }) {
+  return new Box3(new Vector3(-width / 2 - 0.2, -0.2, -depth / 2 - 0.2),
+    new Vector3(width / 2 + 0.2, height + 0.2, depth / 2 + 0.2))
+}
+
+export function assemblyObstructions(items = []) {
+  return (items || []).map(item => {
+    const [x, y, z] = item.position
+    const [width, height, depth] = item.size
+    const min = [x - width / 2, y, z - depth / 2]
+    const max = [x + width / 2, y + height, z + depth / 2]
+    return { ...item, min, max }
+  })
+}
+
+export function itemGeometry(item, cabinet) {
+  const envelope = box(item.bounds).applyMatrix4(item.transform)
+  for (const port of Object.values(item.ports)) envelope.expandByPoint(new Vector3(...port.position))
+  if (item.countertop) envelope.max.y = Math.min(envelope.max.y, cabinet.height)
+  return { id: item.id, label: item.label, envelope, body: orientedBox(item.bounds, item.transform),
+    service: (item.spec.serviceVolumes || []).map(region => ({
+      label: region.label || '拆装净空', bounds: box(region).applyMatrix4(item.transform),
+      sweep: orientedBox(region, item.transform),
+    })) }
+}
+
+function inspectAssembly(items, cabinet, obstructions) {
+  const interior = cabinetInterior(cabinet)
+  const geometries = items.map(item => itemGeometry(item, cabinet))
+  const fixedBoxes = obstructions.map(item => [item, box(item)])
+  return geometries.flatMap(({ id, label, envelope, body, service }, index) => {
+    const issues = []
+    if (!interior.containsBox(envelope)) issues.push({ id, message: `${label} 超出柜内净空` })
+    for (const other of geometries.slice(0, index)) {
+      if (body.intersectsOBB(other.body)) issues.push({ id, otherId: other.id, message: `${label} 与 ${other.label} 的外形包络相交` })
+    }
+    for (const [obstruction, boundary] of fixedBoxes) {
+      if (body.intersectsBox3(boundary)) issues.push({ id, message: `${label} 与 ${obstruction.name} 相交` })
+    }
+    for (const region of service) {
+      if (!interior.containsBox(region.bounds)) {
+        issues.push({ id, message: `${label}的${region.label}超出柜内` })
+      } else {
+        const blockers = geometries.filter(other => id !== other.id && region.sweep.intersectsOBB(other.body)).map(other => other.label)
+        blockers.push(...fixedBoxes.filter(([, boundary]) => region.sweep.intersectsBox3(boundary)).map(([obstruction]) => obstruction.name))
+        if (blockers.length) issues.push({ id, message: `${label}的${region.label}被 ${blockers.join('、')} 占用` })
+      }
+    }
+    return issues
+  })
+}
+
+function serviceObstacles(items) {
+  return items.flatMap(item => (item.spec.serviceVolumes || []).map((region, index) => {
+    const world = box(region).applyMatrix4(item.transform)
+    return { id: `${item.id}:service:${index}`, owner: item.id, name: `${item.label}的${region.label || '拆装净空'}`,
+      min: region.min, max: region.max, worldMin: world.min.toArray(), worldMax: world.max.toArray(),
+      toLocal: item.obstacle.toLocal }
+  }))
+}
+
 function walls(cabinet) {
   const min = [-cabinet.width / 2, 0, -cabinet.depth / 2]
   const max = [cabinet.width / 2, cabinet.height, cabinet.depth / 2]
@@ -135,12 +202,9 @@ export function tubeProfile(item, start) {
 export function buildAssembly(nodes, edges, assembly) {
   const items = nodes.map((node, index) => assemblyItem(node, assembly.placements[node.id] || placementFor(node, index), assembly.cabinet)).filter(Boolean)
   const byId = Object.fromEntries(items.map(item => [item.id, item]))
-  const obstructions = (assembly.obstructions || []).map(item => {
-    const [x, y, z] = item.position
-    const [width, height, depth] = item.size
-    return { ...item, min: [x - width / 2, y, z - depth / 2], max: [x + width / 2, y + height, z + depth / 2] }
-  })
+  const obstructions = assemblyObstructions(assembly.obstructions)
   const obstacles = [...items.map(item => item.obstacle), ...walls(assembly.cabinet), ...obstructions]
+  const service = assembly.reserveServiceSpace === true ? serviceObstacles(items) : []
   const diagnostics = []
   const routes = {}
   const wires = []
@@ -166,13 +230,15 @@ export function buildAssembly(nodes, edges, assembly) {
   const routed = []
   for (const { edge, start, end, settings, name } of water) {
     const profile = tubeProfile(settings, start)
+    const serviceSpaces = service.filter(space => ![edge.source, edge.target].includes(space.owner))
+    const manual = Array.isArray(settings?.waypoints) && settings.waypoints.length > 0
     let route
     if (settings?.lock) {
       route = validateTubeLock({ lock: settings.lock, start, end, profile,
         obstacles: [...obstacles, ...reserved.filter(tube => tube.id !== edge.id)] })
     } else if (start.medium === 'water' && end.medium === 'water') {
       route = solveTubeRoute({ start, end, profile, waypoints: settings?.waypoints,
-        obstacles: [...obstacles, ...reserved, ...routed] })
+        obstacles: [...obstacles, ...reserved, ...routed, ...(manual ? [] : serviceSpaces)] })
     } else {
       route = { valid: false, issues: ['水路端口与电气端子不能连接'], points: [], waypoints: [] }
     }
@@ -186,42 +252,14 @@ export function buildAssembly(nodes, edges, assembly) {
     if (!route.valid) {
       diagnostics.push({ id: edge.id, message: `${route.locked ? '已锁定管路待复核 · ' : ''}${name}：${route.issues.join('、')}` })
     }
+    if ((route.valid && manual) || route.locked) {
+      for (const space of serviceSpaces.filter(space => tubeOccupiesVolume(routes[edge.id], space))) {
+        diagnostics.push({ id: space.owner, otherId: edge.id, kind: 'service-tube', message: `${space.name}被管路「${name}」占用` })
+      }
+    }
   }
 
-  const { width, height, depth } = assembly.cabinet
-  const interior = new Box3(new Vector3(-width / 2 - 0.2, -0.2, -depth / 2 - 0.2),
-    new Vector3(width / 2 + 0.2, height + 0.2, depth / 2 + 0.2))
-  const obbs = items.map(item => orientedBox(item.bounds, item.transform))
-  const fixedBoxes = obstructions.map(item => [item, box(item)])
-  items.forEach((item, index) => {
-    const envelope = box(item.bounds).applyMatrix4(item.transform)
-    for (const port of Object.values(item.ports)) envelope.expandByPoint(new Vector3(...port.position))
-    if (item.countertop) envelope.max.y = Math.min(envelope.max.y, height)
-    if (!interior.containsBox(envelope)) {
-      diagnostics.push({ id: item.id, message: `${item.label} 超出柜内净空` })
-    }
-    for (let j = 0; j < index; j++) {
-      if (obbs[index].intersectsOBB(obbs[j])) {
-        diagnostics.push({ id: item.id, otherId: items[j].id, message: `${item.label} 与 ${items[j].label} 的外形包络相交` })
-      }
-    }
-    for (const [obstruction, boundary] of fixedBoxes) {
-      if (obbs[index].intersectsBox3(boundary)) {
-        diagnostics.push({ id: item.id, message: `${item.label} 与 ${obstruction.name} 相交` })
-      }
-    }
-    for (const region of item.spec.serviceVolumes || []) {
-      const sweep = orientedBox(region, item.transform)
-      const world = box(region).applyMatrix4(item.transform)
-      if (!interior.containsBox(world)) {
-        diagnostics.push({ id: item.id, message: `${item.label}的${region.label || '拆装净空'}超出柜内` })
-      } else {
-        const blockers = items.filter((other, j) => index !== j && sweep.intersectsOBB(obbs[j])).map(other => other.label)
-        blockers.push(...fixedBoxes.filter(([, boundary]) => sweep.intersectsBox3(boundary)).map(([obstruction]) => obstruction.name))
-        if (blockers.length) diagnostics.push({ id: item.id, message: `${item.label}的${region.label || '拆装净空'}被 ${blockers.join('、')} 占用` })
-      }
-    }
-  })
+  diagnostics.push(...inspectAssembly(items, assembly.cabinet, obstructions))
   return { items, byId, routes, wires, diagnostics, obstructions }
 }
 

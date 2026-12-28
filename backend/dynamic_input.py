@@ -320,6 +320,9 @@ def prepare(request, lib):
     mode = request.get("mode", "schematic")
     if mode not in ("schematic", "assembly"):
         raise ValueError("动态仿真模式必须为原理图或三维装配")
+    capture_edge_flows = request.get('capture_edge_flows', False)
+    if not isinstance(capture_edge_flows, bool):
+        raise ValueError('采集管路流量必须使用布尔值')
     duration = _number(request.get("duration_s"), "仿真时长（秒）", 0.1, MAX_DURATION_S)
     options = _mapping(request.get("integrator_options", {}), "积分设置")
     max_step = _number(options.get("max_step_s", 5), "积分步长上限（秒）", 0.1, 60)
@@ -353,4 +356,4 @@ def prepare(request, lib):
     else:
         assumptions.append("三维装配结果使用布管的实际长度、内径和端点高差。")
     return (graph, tank_id, model, state, contacts, duration, max_step, interval,
-            schedule, mode, fingerprint, assumptions, quality)
+            schedule, mode, fingerprint, assumptions, quality, capture_edge_flows)

@@ -1,0 +1,17 @@
+.water-playback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  padding: 5px 10px;
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  background: #f8fbfc;
+  color: #365970;
+  font-size: 11px;
+}
+.water-playback button { padding: 3px 7px; color: #1f6578; font-weight: 600; }
+.water-playback button[aria-pressed="true"] { background: #def4f7; border-color: #aadbe3; }
+.water-playback .playback-time { display: inline-flex; align-items: center; gap: 6px; }
+.water-playback .playback-time input { width: clamp(85px, 12vw, 170px); padding: 0; accent-color: #207b8e; }
+.water-playback output { white-space: nowrap; font-variant-numeric: tabular-nums; }

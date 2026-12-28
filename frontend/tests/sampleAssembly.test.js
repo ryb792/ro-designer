@@ -121,3 +121,23 @@ test('locked routes reserve their geometry before earlier automatic routes', () 
   assert.equal(conflicts[fixed.id].cutLength, originalFixed.cutLength)
   assert.equal(conflicts[automatic.id].cutLength, originalAuto.cutLength)
 })
+
+test('service space reroutes an unrelated tube and flags a locked tube without changing it', () => {
+  const nodes = [['left', 'union'], ['right', 'union'], ['filter', 'pp']].map(([id, compId]) => ({ id, data: { compId, params: {} } }))
+  const id = edgeId('left', 'out', 'right', 'in')
+  const edges = [{ id, source: 'left', sourceHandle: 'out', target: 'right', targetHandle: 'in' }]
+  const assembly = makeAssembly(nodes, false, { placements: { left: { position: [-200, 6, 0] },
+    right: { position: [200, 6, 0] }, filter: { position: [0, 36, 0] } } })
+  const straight = buildAssembly(nodes, edges, assembly).routes[id]
+  assert(straight.valid)
+  const reserved = makeAssembly(nodes, false, { ...assembly, reserveServiceSpace: true })
+  const detour = buildAssembly(nodes, edges, reserved)
+  assert.deepEqual(detour.diagnostics, [])
+  assert(detour.routes[id].cutLength > straight.cutLength)
+  reserved.tubes[id] = { lock: createTubeLock(straight) }
+  const withLock = buildAssembly(nodes, edges, reserved)
+  assert(withLock.routes[id].valid)
+  assert.deepEqual(withLock.routes[id].points, straight.points)
+  assert.equal(withLock.routes[id].cutLength, straight.cutLength)
+  assert.equal(withLock.diagnostics[0].kind, 'service-tube')
+})

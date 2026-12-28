@@ -3,7 +3,7 @@ import { ReactFlowProvider, addEdge } from 'reactflow'
 import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles, evaluateCalibration } from './api.js'
 import { deleteComponentModel, getComponentModels, saveComponentModels } from './api.js'
 import { captureAssemblyViews } from './assemblyCapture.js'
-import { buildAssembly, edgeId, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
+import { buildAssembly, edgeId, lockedAssemblyComponentIds, makeAssembly, simulationGraph, suggestPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
 import AssemblyViewport from './AssemblyViewport.jsx'
 import { defaultGraph } from './defaultGraph.js'
@@ -21,8 +21,11 @@ import { isEditorField, shortcutFor } from './shortcuts.js'
 import CalibrationCenter from './CalibrationCenter.jsx'
 import ComponentModelLibrary from './ComponentModelLibrary.jsx'
 import WorkbenchDialog from './WorkbenchDialog.jsx'
+import AutoAssemblyDialog from './AutoAssemblyDialog.jsx'
+import WaterPlayback from './WaterPlayback.jsx'
 import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibration, undoCalibration } from './calibrationProject.js'
 import { separateSchematicNodes, suggestSchematicPosition } from './schematicLayout.js'
+import { playableSimulationRun } from './schematicPlayback.js'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -122,6 +125,7 @@ export default function App() {
   const dynamicRunId = useRef(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const [autoAssemblyProject, setAutoAssemblyProject] = useState(null)
   const [modelOpen, setModelOpen] = useState(false)
   const [modelTargetId, setModelTargetId] = useState('')
   const [modelCatalog, setModelCatalog] = useState(null)
@@ -157,6 +161,8 @@ export default function App() {
   const payload = useMemo(() => schemeDocument(project, simulationRuns), [project, simulationRuns])
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload])
   const selectedRun = simulationRuns.find(run => run.id === selectedRunId)
+  const playback = useMemo(() => playableSimulationRun(simulationRuns, selectedRunId, graph, expanded),
+    [simulationRuns, selectedRunId, graph, expanded])
 
   function updateProject(next) {
     projectRef.current = next
@@ -310,6 +316,7 @@ export default function App() {
     const value = placementSource ? { ...structuredClone(placementSource), name: '', position: placementSource.position.map((axis, index) => axis + (index === 0 ? 35 : 0)) }
       : { position: (position3d || suggestPlacement(type, params, assembly.cabinet, scene.items)).map(axis => snap ? Math.round(axis / 5) * 5 : decimal(axis)),
         rotation: [0, 0, 0], dimensions: {}, name: '', mount: type === 'faucet' ? 'countertop' : 'free' }
+    if (placementSource) delete value.pinned
     commit(before => {
       const base = layout === '2d' ? clearSchematicSelection(before) : before
       return { ...base, nodes: [...base.nodes, node], assembly: { ...base.assembly,
@@ -449,6 +456,7 @@ export default function App() {
     setResult(null)
     setDynamicRun(null)
     setCalibrationOpen(false)
+    setAutoAssemblyProject(null)
     setModelOpen(false)
     calibrationBasis.current = null
     runsRef.current = runs
@@ -609,7 +617,7 @@ export default function App() {
     setDynamicBusy(true)
     setError('')
     try {
-      const data = await simulateDynamic({ ...config, graph: input, mode, run_id: runId })
+      const data = await simulateDynamic({ ...config, graph: input, mode, run_id: runId, capture_edge_flows: true })
       if (scope !== projectScope.current) return null
       setDynamicRun({ data, input, mode })
       const run = data.samples?.length && recordSimulation({ id: runId, kind: 'dynamic', mode: mode,
@@ -717,9 +725,34 @@ export default function App() {
       ? { ...node, data: { ...node.data, params: next } } : node) }))
   }
 
+  function applyAutomaticAssembly(proposed) {
+    const current = projectRef.current
+    if (current !== autoAssemblyProject) throw new Error('方案已变更，请关闭并重新发起自动排布。')
+    const fixed = lockedAssemblyComponentIds(current.edges, current.assembly)
+    const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+    if ([...fixed].some(id => !same(current.assembly.placements[id], proposed.placements[id]))
+        || Object.entries(current.assembly.tubes).some(([id, settings]) => settings?.lock
+          && !same(settings, proposed.tubes[id]))) {
+      throw new Error('排布涉及已锁定水管或其端点，建议保留当前装配后重试。')
+    }
+    if (fixed.size) {
+      const candidate = buildAssembly(current.nodes, current.edges, proposed)
+      if (Object.values(scene.routes).some(route => route.locked && route.valid && !candidate.routes[route.edge.id]?.valid)) {
+        throw new Error('此排布占用了已锁定管路的安装空间，请调整固定元件后重新排布。')
+      }
+    }
+    commit(before => ({ ...before, assembly: proposed }))
+    setAutoAssemblyProject(null)
+    activeLayout.current = '3d'
+    setLayout('3d')
+    cancelSelection()
+    setTab('checks')
+    setView({ preset: 'iso' })
+  }
+
   useEffect(() => {
     function onKey(event) {
-      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen || modelOpen, ready: Boolean(lib) })
+      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen || modelOpen || Boolean(autoAssemblyProject), ready: Boolean(lib) })
       if (!action) return
       event.preventDefault()
       switch (action) {
@@ -806,6 +839,10 @@ export default function App() {
               aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Y Meta+Shift+Z"
               disabled={!future.current.length} onClick={() => restore(future, past)}>↷</button>
           </div>
+          <div className="cad-tools">
+            <button type="button" disabled={!nodes.length || busy || dynamicBusy}
+              onClick={() => setAutoAssemblyProject(projectRef.current)}>自动三维排布</button>
+          </div>
           {layout === '2d' && <>
             <div className="cad-tools">
               <button type="button" disabled={!nodes.length} onClick={arrangeSchematic} title="拉开重叠元件的二维间距">整理原理图</button>
@@ -830,12 +867,15 @@ export default function App() {
         </div>
         {layout === '2d' ? <>
           <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy || dynamicBusy} />
-          <div className="canvas-wrap"><ReactFlowProvider><Canvas
-            nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
-            onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
-            cancelCount={schematicCancelCount} arrangeCount={schematicArrangeCount} showMap={schematicMap}
-            result={result} showResult />
-          </ReactFlowProvider></div>
+          <WaterPlayback run={playback} scope={projectScope.current}
+            hasWaterEdges={edges.some(edge => !edge.data?.elec)}>{flow =>
+              <div className="canvas-wrap"><ReactFlowProvider><Canvas
+                nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
+                onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)}
+                cancelCount={schematicCancelCount} arrangeCount={schematicArrangeCount} showMap={schematicMap}
+                result={result} showResult {...flow} />
+              </ReactFlowProvider></div>
+            }</WaterPlayback>
         </> : <AssemblyViewport
           scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}
           cameraViewRef={cameraViewRef}
@@ -904,6 +944,8 @@ export default function App() {
         onEvaluate={compareCalibration} onApply={confirmCalibration}
         onUndo={() => commit(undoCalibration)} />
     </WorkbenchDialog>}
+    {autoAssemblyProject && <AutoAssemblyDialog project={autoAssemblyProject} scene={scene}
+      onApply={applyAutomaticAssembly} onClose={() => setAutoAssemblyProject(null)} />}
     {modelOpen && <WorkbenchDialog title="元件型号库" onClose={() => setModelOpen(false)}>
       {modelLoadError ? <p role="alert">{modelLoadError} <button onClick={loadModelLibrary}>重新加载</button></p>
         : !modelCatalog ? <p role="status">正在读取本机型号库…</p> : <>

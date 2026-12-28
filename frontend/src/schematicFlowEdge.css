@@ -1,0 +1,20 @@
+.schematic-flow-motion {
+  fill: none;
+  stroke: #81e0e6;
+  stroke-width: 3.2px;
+  stroke-linecap: round;
+  stroke-dasharray: 6 12;
+  pointer-events: none;
+  animation: schematic-flow var(--schematic-flow-duration) linear infinite;
+}
+
+.schematic-flow-motion[data-flow-direction="-1"] { animation-direction: reverse; }
+
+@keyframes schematic-flow {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .schematic-flow-motion { animation: none; }
+}

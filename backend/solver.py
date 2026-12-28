@@ -14,9 +14,10 @@
   水-电耦合定点迭代：水压→开关触点（带迟滞）→电路→负载通电→水路状态→重解水力
 单位：压力 bar（表压）、流量 L/min、电流 A。
 """
+import json
 import math
 from dataclasses import dataclass, field
-from collections import deque
+from collections import defaultdict, deque
 
 import numpy as np
 from scipy.optimize import root, least_squares
@@ -212,6 +213,7 @@ class Path:
     j_from: int
     j_to: int
     params: dict = field(default_factory=dict)
+    ports: tuple[tuple[str, str], tuple[str, str] | None] | None = None
 
 
 @dataclass
@@ -232,6 +234,8 @@ class Network:
         self.junctions: list = []
         self.jmap: dict = {}
         self.paths: list = []
+        self.wire_ports = []
+        self.ideal_ports = []
         self.atm: int = None
         self.warnings: list = []
         self.errors: list = []
@@ -268,6 +272,12 @@ class Network:
             return
         junction.is_boundary = True
         junction.p_fixed = pressure
+
+    def _path(self, element, suffix, kind, start, end, params, *, internal_target=None):
+        ports = element.junc_of_port
+        target_junction = ports[end] if end is not None else internal_target
+        self.paths.append(Path(f'{element.id}:{suffix}', kind, ports[start], target_junction,
+                               params, ((element.id, start), (element.id, end) if end is not None else None)))
 
     def _curve(self, element, key):
         points = element.params.get(key)
@@ -356,6 +366,7 @@ class Network:
             if a_elec or b_elec:
                 continue  # 电线：不属于水力网络
             if self._pid(*a) in self.jmap and self._pid(*b) in self.jmap:
+                self.wire_ports.append((a, b))
                 self._merge([self._pid(*a), self._pid(*b)])
             else:
                 self.warnings.append(f"水路连线端点悬空：{a[0]}:{a[1]} ↔ {b[0]}:{b[1]}，忽略该线")
@@ -368,6 +379,8 @@ class Network:
                 if curve is not None and len(e.junc_of_port) >= 2:
                     fitting_curves[eid] = curve
                 else:
+                    ports = [(eid, port) for port in e.junc_of_port]
+                    self.ideal_ports.extend((ports[0], other) for other in ports[1:])
                     self._merge([self._pid(eid, p) for p in e.junc_of_port.keys()])
 
         # 4.5) 统一重映射：合并后 junc_of_port 指向代表元 junction
@@ -403,13 +416,13 @@ class Network:
                     if len(jp) > 1:
                         fallbacks.add('接头理想汇流')
                 elif len(jp) == 2:
-                    inlet, outlet = jp.values()
-                    self.paths.append(Path(f'{eid}:fitting', 'kq2', inlet, outlet, {'curve': curve, 'scale': 1.0}))
+                    inlet, outlet = jp
+                    self._path(e, 'fitting', 'kq2', inlet, outlet, {'curve': curve, 'scale': 1.0})
                 else:
                     center = self._junc(self._pid(eid, '_center'))
-                    for port, junction in jp.items():
-                        self.paths.append(Path(f'{eid}:fitting_{port}', 'kq2', junction, center,
-                                               {'curve': curve, 'scale': 0.5}))
+                    for port in jp:
+                        self._path(e, f'fitting_{port}', 'kq2', port, None,
+                                   {'curve': curve, 'scale': 0.5}, internal_target=center)
                     self.warnings.append(f'{e.name}（{eid}）：多端口曲线按各端口分担等效压降，分支阻力为估计。')
                 continue
             if e.model in ("source_p", "electrical", "tank"):
@@ -426,27 +439,26 @@ class Network:
                     fallbacks.add('滤芯/阀件额定点平方阻力')
                     if isinstance(p.get('model_ref'), dict):
                         self.warnings.append(f'{e.name}（{eid}）：流阻按额定流量与压降的单个标定点估算，其他流量的压降待实测。')
-                self.paths.append(Path(f"{eid}:main", "kq2", jp["in"], jp["out"],
-                                       {'k': k * scale, 'curve': curve, 'scale': scale}))
+                self._path(e, 'main', 'kq2', 'in', 'out', {'k': k * scale, 'curve': curve, 'scale': scale})
             elif e.model == "orifice":
                 c = float(p.get("q_rated", 1.0)) / math.sqrt(max(float(p.get("dp_rated", 1.0)), 1e-6))
                 c *= (float(p.get("open_pct", 100)) / 100.0)
                 if c <= 1e-9:
                     continue
-                inlet, outlet = jp["in"], jp.get("out")
+                outlet = jp.get('out')
                 curve = self._curve(e, 'loss_curve')
                 scale = float(p.get('open_pct', 100)) / 100
                 curve_params = {'curve': curve, 'scale': 1.0, 'flow_scale': scale}
                 if outlet is not None and len(self.junctions[outlet].members) > 1:
-                    self.paths.append(Path(f"{eid}:out", "kq2", inlet, outlet, {"k": 1 / c ** 2, **curve_params}))
+                    self._path(e, 'out', 'kq2', 'in', 'out', {'k': 1 / c ** 2, **curve_params})
                 else:
                     # Legacy drawings terminate waste and flush valves at atmosphere.
-                    self.paths.append(Path(f"{eid}:atm", "orifice", inlet, self.atm, {"c": c, **curve_params}))
+                    self._path(e, 'atm', 'orifice', 'in', None, {'c': c, **curve_params}, internal_target=self.atm)
             elif e.model == "check":
                 c = float(p.get("q_rated", 1.0)) / math.sqrt(max(float(p.get("dp_rated", 0.1)), 1e-6))
-                self.paths.append(Path(f"{eid}:chk", "check", jp["in"], jp["out"],
-                                       {"c": c, "crack": float(p.get("crack_p", 0.05)),
-                                        'curve': self._curve(e, 'loss_curve'), 'scale': 1.0}))
+                self._path(e, 'chk', 'check', 'in', 'out',
+                           {'c': c, 'crack': float(p.get('crack_p', 0.05)),
+                            'curve': self._curve(e, 'loss_curve'), 'scale': 1.0})
             elif e.model == "pipe":
                 diameter_mm = p.get("inner_diameter_mm")
                 d = (PIPE_ID_M.get(p.get("size", "2分"), 0.0043) if diameter_mm is None
@@ -472,12 +484,11 @@ class Network:
                     fallbacks.add('管道通用摩阻')
                 elif curve is not None and reference is None:
                     self.warnings.append(f'{e.name}（{eid}）：流阻曲线未提供参考长度，直接使用整段压降。')
-                self.paths.append(Path(f"{eid}:pipe", "pipe", jp["in"], jp["out"],
-                                       {"d": d, "L": length, 'curve': curve,
-                                        'scale': length / reference if curve and reference else 1.0,
-                                        'relative_roughness': 3.5e-4 if roughness is None else roughness / (d * 1000),
-                                        'minor_loss': minor_loss or 0.0,
-                                        "elevation_bar": RHO * GRAVITY * elevation_mm / 1e8}))
+                self._path(e, 'pipe', 'pipe', 'in', 'out',
+                           {'d': d, 'L': length, 'curve': curve,
+                            'scale': length / reference if curve and reference else 1.0,
+                            'relative_roughness': 3.5e-4 if roughness is None else roughness / (d * 1000),
+                            'minor_loss': minor_loss or 0.0, 'elevation_bar': RHO * GRAVITY * elevation_mm / 1e8})
             elif e.model == "pump":
                 if not p.get("on", True):
                     continue  # 泵断电：阻断
@@ -488,13 +499,11 @@ class Network:
                 curve = self._curve(e, 'pump_curve')
                 if curve is None:
                     fallbacks.add('泵通用扬程曲线')
-                self.paths.append(Path(f"{eid}:pump", "pump", jp["in"], jp["out"],
-                                       {"h0": h0, "k": k, 'curve': curve}))
+                self._path(e, 'pump', 'pump', 'in', 'out', {'h0': h0, 'k': k, 'curve': curve})
             elif e.model == "regulator":
-                self.paths.append(Path(f"{eid}:reg", "reg_line", jp["in"], jp["out"],
-                                       {"k": float(p.get("k_local", 0.02)),
-                                        "p_set": float(p.get("p_set", 3.0)),
-                                        'curve': self._curve(e, 'loss_curve'), 'scale': 1.0}))
+                self._path(e, 'reg', 'reg_line', 'in', 'out',
+                           {'k': float(p.get('k_local', 0.02)), 'p_set': float(p.get('p_set', 3.0)),
+                            'curve': self._curve(e, 'loss_curve'), 'scale': 1.0})
             elif e.model == "ro_mem":
                 gpd = float(p.get("gpd", 75))
                 p_test = float(p.get("p_test", 4.14))
@@ -509,11 +518,10 @@ class Network:
                     fallbacks.add('RO 膜通用模型（无温度修正）')
                 else:
                     a_coef = q_rated_lmin / filmtec['net_test_pressure']
-                self.paths.append(Path(f"{eid}:perm", "ro_perm", jp["in"], jp["perm"],
-                                       {"a": a_coef, "rej": float(p.get("rejection", 97)) / 100.0,
-                                        'filmtec': filmtec, 'conc_j': jp['conc']}))
-                self.paths.append(Path(f"{eid}:chan", "ro_channel", jp["in"], jp["conc"],
-                                       {"kd": float(p.get("membrane_dp", 0.1))}))
+                self._path(e, 'perm', 'ro_perm', 'in', 'perm',
+                           {'a': a_coef, 'rej': float(p.get('rejection', 97)) / 100.0,
+                            'filmtec': filmtec, 'conc_j': jp['conc']})
+                self._path(e, 'chan', 'ro_channel', 'in', 'conc', {'kd': float(p.get('membrane_dp', 0.1))})
             else:
                 self.warnings.append(f"元件 {eid}（{e.name}）模型 {e.model} 未实现，忽略")
         if fallbacks:
@@ -932,7 +940,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
 # ============================================================
 # 顶层：水-电耦合控制迭代
 # ============================================================
-def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transport=False):
+def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transport=False, capture_edge_flows=False):
     """Solve one hydraulic snapshot with contacts held in their supplied positions.
 
     Dynamics owns contact transitions. Holding them here gives its event locator
@@ -1000,6 +1008,8 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transp
                            {path.id: float(flow) for path, flow in zip(net.paths, q, strict=True)})}
     if transport:
         snapshot["_transport"] = net
+    if capture_edge_flows:
+        snapshot["_edge_flow_state"] = net, q
     return snapshot
 
 
@@ -1024,6 +1034,8 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
         res["control"] = _build_control_result(
             mode="manual", elec=None, net=internals["net"] if internals else None,
             p=internals["p"] if internals else None, graph=graph, lib=lib)
+        if internals is not None:
+            res['edge_flows_lmin'] = edge_flows(internals['net'], internals['q_vals'])
         return res
 
     # ---------- 水-电耦合定点迭代 ----------
@@ -1111,6 +1123,7 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
         graph=graph, lib=lib,
         hp=hp_closed, lp=lp_closed, oscillating=oscillating,
         internals=internals)
+    res['edge_flows_lmin'] = edge_flows(internals['net'], internals['q_vals'])
     return res
 
 
@@ -1324,6 +1337,79 @@ def _junction_flows(net, q_vals):
         net_flow[path.j_from] -= q
         net_flow[path.j_to] += q
     return net_flow
+
+
+def edge_flows(net, q_vals):
+    """Project solved component flows onto uniquely determined drawn connections."""
+    if not net.wire_ports:
+        return {}
+    balance = defaultdict(float)
+    for path, q in zip(net.paths, q_vals, strict=True):
+        if path.ports is not None:
+            start, end = path.ports
+            balance[start] -= float(q)
+            if end is not None:
+                balance[end] += float(q)
+
+    # Pressure boundaries are the only ports whose local injections the model
+    # does not explicitly solve. Count them separately on either side of a cut.
+    uncertain = defaultdict(int)
+    for elem in net.elems.values():
+        if elem.model == 'source_p':
+            uncertain[elem.id, 'out'] = 1
+        elif elem.model == 'tank' and elem.params.get('mode', 'charging') == 'charging':
+            uncertain[elem.id, 'in'] = 1
+
+    links = net.wire_ports + net.ideal_ports
+    adjacency = defaultdict(list)
+    for i, (a, b) in enumerate(links):
+        adjacency[a].append((i, b))
+        adjacency[b].append((i, a))
+
+    # A bridge is the only connection across its cut, so mass conservation
+    # determines its flow if all pressure boundaries are on one side. An
+    # ideal cycle has no pressure drop to determine its internal split.
+    visit, low, projected = {}, {}, {}
+    for root in adjacency:
+        if root in visit:
+            continue
+        bridges = []
+        visit[root] = low[root] = len(visit)
+        stack = [(root, -1, iter(adjacency[root]))]
+        while stack:
+            port, parent_edge, neighbors = stack[-1]
+            neighbor = next(neighbors, None)
+            if neighbor is None:
+                stack.pop()
+                if stack:
+                    parent = stack[-1][0]
+                    balance[parent] += balance[port]
+                    uncertain[parent] += uncertain[port]
+                    low[parent] = min(low[parent], low[port])
+                    if parent_edge < len(net.wire_ports) and low[port] > visit[parent]:
+                        bridges.append((parent_edge, port))
+                continue
+            index, other = neighbor
+            if index == parent_edge:
+                continue
+            if other in visit:
+                low[port] = min(low[port], visit[other])
+            else:
+                visit[other] = low[other] = len(visit)
+                stack.append((other, index, iter(adjacency[other])))
+
+        for index, side in bridges:
+            if uncertain[side] == 0:
+                flow = balance[side]
+            elif uncertain[side] == uncertain[root]:
+                flow = balance[side] - balance[root]
+            else:
+                continue
+            a, b = links[index]
+            key = json.dumps((*a, *b), ensure_ascii=False, separators=(',', ':'))
+            signed = flow if side == a else -flow
+            projected[key] = 0.0 if abs(signed) <= 1e-8 else signed
+    return projected
 
 
 def _nodes_out(net: Network, live: list, p, tds_map, frozen=None) -> list:

@@ -4,6 +4,7 @@ import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMo
 import { CompIcon } from './icons.jsx'
 import { getComponentFlow } from './componentFlow.js'
 import { schematicLayout } from './schematicLayout.js'
+import SchematicFlowEdge from './SchematicFlowEdge.jsx'
 import './schematic.css'
 
 const SIDE_POS = { left: Position.Left, right: Position.Right, bottom: Position.Bottom, top: Position.Top }
@@ -64,11 +65,13 @@ const CompNode = memo(function CompNode({ data, selected }) {
 })
 
 const nodeTypes = { comp: CompNode }
+const edgeTypes = { schematicFlow: SchematicFlowEdge }
 const WATER_COLOR = '#258396'
 const ELECTRIC_COLOR = '#ad7626'
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
-                                 onSelect, cancelCount, arrangeCount, showMap, result, showResult }) {
+                                 onSelect, cancelCount, arrangeCount, showMap, result, showResult,
+                                 edgeMarks, flowPlaying, computedFlow }) {
   const { screenToFlowPosition, fitView } = useReactFlow()
   const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
@@ -120,16 +123,21 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
   }
 
   const flowPaths = new Map(nodes.map(node => [node.id, getComponentFlow(node.data.compDef)]))
+  const playback = edgeMarks?.(edges)
   const styledEdges = edges.map(edge => {
     const electrical = edge.data?.elec
     const color = edge.selected ? '#115eae' : electrical ? ELECTRIC_COLOR : WATER_COLOR
     const directed = flowPaths.get(edge.source)?.some(path => path.to === edge.sourceHandle)
       || flowPaths.get(edge.target)?.some(path => path.from === edge.targetHandle)
-    return { ...edge, type: 'smoothstep', pathOptions: { borderRadius: 12, offset: 16 },
+    const active = playback?.get(edge.id)
+    const direction = computedFlow ? active?.direction : Number(Boolean(directed || active))
+    const arrow = { type: MarkerType.ArrowClosed, color, width: 13, height: 13 }
+    return { ...edge, type: electrical ? 'smoothstep' : 'schematicFlow', pathOptions: { borderRadius: 12, offset: 16 },
+      data: { ...edge.data, playbackDirection: active?.direction, playbackSpeed: flowPlaying ? active?.speed : 0 },
       style: { ...edge.style, stroke: color, strokeWidth: edge.selected ? 2.8 : 2,
         strokeDasharray: electrical ? '5 4' : undefined },
-      markerEnd: !electrical && directed
-        ? { type: MarkerType.ArrowClosed, color, width: 13, height: 13 } : undefined }
+      markerEnd: !electrical && direction === 1 ? arrow : undefined,
+      markerStart: !electrical && direction === -1 ? { ...arrow, orient: 'auto-start-reverse' } : undefined }
   })
 
   return (
@@ -179,6 +187,7 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       selectionMode={SelectionMode.Partial}
       selectionBoxClass="selbox"
       nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
       connectionMode="loose"
       disableKeyboardA11y={true}
       connectionLineStyle={{ stroke: WATER_COLOR, strokeWidth: 2 }}

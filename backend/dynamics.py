@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 
 from dynamic_input import prepare
-from solver import dynamic_hydraulics
+from solver import dynamic_hydraulics, edge_flows
 from tank_physics import TankRate, TankState, advance_tank, tank_rate
 from water_quality import Frame, QualityTransport, STEP_S, Transfer
 
@@ -67,7 +67,7 @@ class Simulation:
     def __init__(self, prepared, lib, cancel):
         (self.graph, self.tank_id, self.model, self.state, self.contacts,
          self.duration, self.max_step, self.sample_interval, self.schedule,
-         self.mode, self.fingerprint, self.assumptions, self.quality_settings) = prepared
+         self.mode, self.fingerprint, self.assumptions, self.quality_settings, self.capture_edge_flows) = prepared
         self.lib, self.cancel = lib, cancel
         self.nodes = {node["id"]: node for node in self.graph["nodes"]}
         self.initial = self.state
@@ -107,6 +107,10 @@ class Simulation:
         }
         if self.quality is not None:
             row["quality"] = self.quality.sample(snapshot, self.state)
+        if self.capture_edge_flows:
+            if 'edge_flows_lmin' not in snapshot:
+                snapshot['edge_flows_lmin'] = edge_flows(*snapshot['_edge_flow_state'])
+            row['edge_flows_lmin'] = snapshot['edge_flows_lmin']
         if self.samples and self.samples[-1]["time_s"] == self.time and self.samples[-1]["phase"] == phase:
             self.samples[-1] = row
         else:
@@ -121,13 +125,14 @@ class Simulation:
             drive_contacts = {cid: value if value is not None else True for cid, value in contacts.items()}
             transport = self.quality_settings is not None
             snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id, warm,
-                                          transport=transport)
+                                          transport=transport, capture_edge_flows=self.capture_edge_flows)
             if state.volume_l == 0 and not left_empty and snapshot["flows_lmin"]["tank"] <= FLOW_TOL:
                 # The collapsed bladder can absorb water above its precharge pressure,
                 # but it cannot supply the negative flow of this pressure-boundary probe.
                 tank_params["mode"] = "closed"
                 snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id,
-                                              snapshot["warm_start"], transport=transport)
+                                              snapshot["warm_start"], transport=transport,
+                                              capture_edge_flows=self.capture_edge_flows)
                 port_pressure = snapshot["tank_port_pressure_bar"]
                 if port_pressure is not None and port_pressure > self.model.precharge_bar + PRESSURE_TOL:
                     raise StopSimulation("tank_boundary", "空桶入口压力高于预充表压，但没有可行的充水解", self.tank_id)

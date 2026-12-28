@@ -227,6 +227,18 @@ function capsuleHitsBox(a, b, min, max, radius) {
   return false
 }
 
+export function tubeOccupiesVolume(route, obstacle) {
+  if (!validTubePoints(route.points) || !validProfile(route.profile)) return false
+  const radius = route.profile.outerDiameter / 2 + (route.profile.clearance ?? 1) + (route.sampleError ?? ARC_ERROR)
+  const bounds = { min: obstacle.worldMin, max: obstacle.worldMax }
+  if (!boxesNear(boxOf(route.points), bounds, radius)) return false
+  return route.points.slice(1).some((end, index) => {
+    const start = route.points[index]
+    return chordNearBox(start, end, bounds.min, bounds.max, radius)
+      && capsuleHitsBox(obstacle.toLocal(start), obstacle.toLocal(end), obstacle.min, obstacle.max, radius)
+  })
+}
+
 function checkCollisions(geometry, start, end, obstacles, bodyRadius, clearance) {
   const box = boxOf(geometry.points)
   const nearby = obstacles.filter(o => !o.worldBounds ||

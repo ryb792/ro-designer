@@ -115,6 +115,8 @@ function PartPanel({ item, onPlacement, onParam, onMove, onRotate, onDelete, onD
         onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
     </label>
     <h3>位置 <small>mm</small></h3>
+    <label className="cad-option cad-mount"><input type="checkbox" checked={item.placement.pinned === true}
+      onChange={event => onPlacement({ pinned: event.target.checked })} />自动排布时固定此元件</label>
     {spec.mountingHeight != null && <label className="cad-option cad-mount">
       <input type="checkbox" checked={item.countertop} onChange={event => onPlacement({
         mount: event.target.checked ? 'countertop' : 'free', position: placement.position, rotation: placement.rotation,
@@ -235,7 +237,7 @@ export default function AssemblyPanel(props) {
     diagnostics={snapshot.diagnostics} onChecks={onChecks} obstructions={props.obstructions} onObstruction={props.onObstruction} />
 }
 
-export function AssemblyChecks({ scene, onLocate }) {
+export function AssemblyChecks({ scene, onLocate, showBend = false }) {
   const routes = Object.values(scene.routes)
   return <div className="cad-inspector">
     <div className="cad-section-title"><h2>装配检查</h2><span>{scene.diagnostics.length} 项</span></div>
@@ -248,7 +250,8 @@ export function AssemblyChecks({ scene, onLocate }) {
         {routes.map(route => <button key={route.edge.id} type="button" onClick={() => onLocate(route.edge.id)}>
           {route.name}<span>{route.locked
             ? route.valid ? `已锁定 · ${mm(route.cutLength)}` : `锁定待复核 · 原裁管 ${mm(route.cutLength)}`
-            : route.valid ? mm(route.cutLength) : '需调整'}</span>
+            : route.valid ? mm(route.cutLength) : '需调整'}
+          {showBend && route.profile?.minBendRadius != null && ` · 最小弯曲半径 ${mm(route.profile.minBendRadius)}`}</span>
         </button>)}
       </div></>}
   </div>
