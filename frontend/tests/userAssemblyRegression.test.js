@@ -46,3 +46,29 @@ test('a 600 GPD under-sink design connects all fourteen pipes with rear utilitie
   assert(inlet.ports.out.normal[2] > 0.99)
   assert(drain.ports.in.normal[2] > 0.99)
 })
+
+test('cabinet placement uses either free side with room to remove both filter sumps', () => {
+  const nodes = ['inlet', 'pp', 'cto', 'drain_outlet'].map((compId, index) => ({
+    id: `part-${index}`, data: { compId, compDef: definitions.get(compId), params: {} },
+  }))
+  const edges = nodes.slice(1).map(({ id: target }, index) => ({
+    id: edgeId(nodes[index].id, 'out', target, 'in'), source: nodes[index].id, target,
+    sourceHandle: 'out', targetHandle: 'in',
+  }))
+
+  for (const [openSide, width] of [[1, 660], [-1, 820]]) {
+    const cabinet = { width, height: 565, depth: 475 }
+    const obstruction = { id: 'cabinet-insert', name: '固定隔板占位', position: [-openSide * width / 4, 0, 0],
+      size: [width / 2 - 22, cabinet.height, cabinet.depth - 18] }
+    const assembly = makeAssembly(nodes, false, { cabinet, obstructions: [obstruction],
+      placements: Object.fromEntries(nodes.map(node => [node.id, { position: [0, 0, 0] }])) })
+    const result = planAutomaticAssembly(nodes, edges, assembly)
+    const scene = buildAssembly(nodes, edges, result.assembly)
+    assert.equal(result.metrics.validRoutes, edges.length, JSON.stringify(scene.diagnostics))
+    assert.deepEqual(scene.diagnostics, [])
+    for (const item of scene.items.filter(item => item.type === 'pp' || item.type === 'cto')) {
+      assert(openSide * item.placement.position[0] > 45)
+      assert(item.placement.position[1] >= 35)
+    }
+  }
+})

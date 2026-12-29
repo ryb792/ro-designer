@@ -192,7 +192,8 @@ function Timeline({ samples, events, labels, onLocate }) {
   const controls = useMemo(() => controlSeries(samples, labels), [samples, labels])
   const activeControl = controls.find(item => item.key === control) || controls[0]
   const deadline = current && activeControl?.due?.(current)
-  const nextAction = current && activeControl?.nextEnergized?.(current) === false ? '释放' : '动作'
+  const nextOutput = current && activeControl?.nextEnergized?.(current)
+  const nextAction = nextOutput === false ? '释放' : nextOutput === null ? '进入下一计时阶段' : '动作'
   const flushes = [...new Set(samples.flatMap(row => Object.keys(row.flush_source_tds_ppm || {})))].map(id => ({
     label: `冲洗源 · ${labels.get(id) || id}`, color: '#89681d', value: row => row.flush_source_tds_ppm?.[id],
   }))

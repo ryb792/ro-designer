@@ -4,7 +4,8 @@ import { assemblyItem, assemblyObstructions, buildAssembly, cabinetInterior, ite
 import { tubeLockObstacle } from './routing3d.js'
 
 const AXES = ['x', 'y', 'z']
-const TRIAL_LIMIT = 38
+const LOCAL_TRIAL_LIMIT = 38
+const TRIAL_LIMIT = 70
 const PAD = 7
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
 const millimeter = value => Math.round(value * 1000) / 1000
@@ -104,6 +105,20 @@ function translateGeometry(geometry, offset) {
     service: geometry.service.map(region => ({ ...region, bounds: region.bounds.clone().translate(delta), sweep: translated(region.sweep) })) }
 }
 
+function bringInside(geometry, placement, context, inset, keepFloor) {
+  const room = geometry.service.reduce((combined, region) => combined.union(region.bounds), geometry.envelope.clone())
+  if (context.interior.containsBox(room)) return placement
+  const offset = AXES.map((axis, i) => {
+    const margin = i === 1 && keepFloor ? 0 : inset
+    const low = context.interior.min[axis] - room.min[axis] + margin
+    const high = context.interior.max[axis] - room.max[axis] - margin
+    if (low > high || (i === 1 && keepFloor && (low > 0 || high < 0))) return null
+    return i === 1 && keepFloor ? 0 : clamp(0, low, high)
+  })
+  if (offset.includes(null)) return placement
+  return { ...placement, position: placement.position.map((value, axis) => millimeter(value + offset[axis])) }
+}
+
 function locationPreference(model, cabinet, variant) {
   const { width, height, depth } = cabinet
   const { type } = model
@@ -190,13 +205,21 @@ function pathEstimate(item, offset, neighbors, links, context) {
   return cost
 }
 
-function bestPlacements(model, placed, context, variant, limit = 1, refining = false) {
+function keepBest(best, candidate, limit) {
+  if (best.length >= limit && compare(candidate.score, best.at(-1).score) >= 0) return
+  best.push(candidate)
+  best.sort((a, b) => compare(a.score, b.score))
+  if (best.length > limit) best.pop()
+}
+
+function bestPlacements(model, placed, context, variant, limit = 1, refining = false, sampleRegions = false) {
   const neighbors = model.links.flatMap(link => {
     const port = placed.get(link.neighbor)?.item.ports[link.neighborPort]
     return port ? [{ link, port }] : []
   })
   const geometries = [...placed.values()].map(value => value.geometry)
   const best = []
+  const regions = new Map()
   for (const basis of rotatedVariants(model, context)) {
     for (const { offset, geometry, preferred } of placementCandidates(model, basis, neighbors, context, variant, refining)) {
       const { locks, collisions, services, obstructedOthers } = checkPlacement(geometry, geometries, context, true)
@@ -206,14 +229,18 @@ function bestPlacements(model, placed, context, variant, limit = 1, refining = f
       const distance = Math.hypot(...offset.map((value, axis) => value - preferred[axis]))
       const estimated = pathEstimate(basis.item, offset, neighbors, model.links, context)
       const score = [locks, collisions, servicePenalty, estimated + distance * (neighbors.length ? 0.14 : 0.8) + orientationPenalty]
-      if (best.length < limit || compare(score, best.at(-1).score) < 0) {
-        best.push({ placement: { ...model.placement, position, rotation: basis.rotation }, geometry, score })
-        best.sort((a, b) => compare(a.score, b.score))
-        if (best.length > limit) best.pop()
+      const candidate = { placement: { ...model.placement, position, rotation: basis.rotation }, geometry, score }
+      keepBest(best, candidate, limit)
+      if (sampleRegions && !locks && !collisions && !servicePenalty) {
+        const xBand = Math.round(position[0] * 3 / context.cabinet.width)
+        const depthBand = Math.sign(position[2])
+        const region = xBand + ':' + depthBand
+        const prior = regions.get(region)
+        if (!prior || compare(score, prior.score) < 0) regions.set(region, candidate)
       }
     }
   }
-  return best
+  return [...new Set([...best, ...[...regions.values()].sort((a, b) => compare(a.score, b.score))])]
 }
 
 function placedItem(model, placement, context) {
@@ -248,7 +275,7 @@ function placeUtilityConnections(models, original, context) {
   return { placements, utilityIds }
 }
 
-function repairTargets(failed, movable) {
+function repairTargets(failed, diagnostics, movable) {
   const failures = new Map()
   for (const route of failed) for (const port of [route.start, route.end]) {
     if (!movable.has(port.componentId)) continue
@@ -256,7 +283,76 @@ function repairTargets(failed, movable) {
     list.push({ port, profile: route.profile })
     failures.set(port.componentId, list)
   }
+  for (const { id, otherId, kind } of diagnostics) {
+    if (kind === 'terminal-capacity') continue
+    for (const part of [id, otherId]) if (movable.has(part) && !failures.has(part)) failures.set(part, [])
+  }
   return [...failures].sort((a, b) => b[1].length - a[1].length)
+}
+
+function closeComponents(start, routes, movable) {
+  const group = new Set([start])
+  for (const id of group) {
+    for (const route of routes) {
+      if (!route.valid || route.length > route.profile.minBendRadius * 2.5) continue
+      const { source, target } = route.edge
+      const other = source === id ? target : target === id ? source : null
+      if (movable.has(other)) group.add(other)
+      if (group.size === 4) return group
+    }
+  }
+  return group
+}
+
+function shiftedGroup(group, base, placed, context) {
+  if (group.size < 2) return []
+  const stationary = [...placed].filter(([id]) => !group.has(id)).map(([, part]) => part.geometry)
+  const { width, depth } = context.cabinet
+  const moves = [[width * 0.16, 0, 0], [-width * 0.16, 0, 0], [width * 0.30, 0, 0], [-width * 0.30, 0, 0],
+    [0, 0, depth * 0.20], [0, 0, -depth * 0.20]]
+  return moves.flatMap(offset => {
+    const translated = [...group].map(id => translateGeometry(placed.get(id).geometry, offset))
+    if (translated.some(geometry => Object.values(checkPlacement(geometry, stationary, context, true)).some(Boolean))) return []
+    const next = { ...base }
+    for (const id of group) next[id] = { ...base[id], position: base[id].position.map((value, i) => millimeter(value + offset[i])) }
+    return [next]
+  })
+}
+
+function repairPlacements(model, faults, placed, context, sampleRegions = false) {
+  const occupied = [...placed.values()].map(item => item.geometry)
+  const fits = placement => {
+    const { geometry } = placedItem(model, placement, context)
+    return !Object.values(checkPlacement(geometry, occupied, context, true)).some(Boolean)
+  }
+  const relief = portReliefPlacements(model.placement, faults, context).filter(fits)
+  const corners = sampleRegions ? wallCornerPlacements(model, faults, context).filter(fits) : []
+  const nearby = bestPlacements(model, placed, context, { hand: 1, shelf: 1 }, 4, true, sampleRegions)
+  return { relief, corners, nearby: nearby.map(candidate => candidate.placement) }
+}
+
+function wallCornerPlacements(model, faults, { interior, cabinet }) {
+  const radius = Math.max(0, ...faults.map(({ profile }) => profile?.minBendRadius || 0))
+  if (!radius) return []
+  const { placement } = model
+  const { position } = placement
+  return [0, 2].flatMap(axis => {
+    const coordinate = AXES[axis]
+    const nearMin = position[axis] - interior.min[coordinate] < interior.max[coordinate] - position[axis]
+    const wall = nearMin ? interior.min[coordinate] : interior.max[coordinate]
+    if (Math.abs(position[axis] - wall) > radius * 3) return []
+    const inward = nearMin ? 1 : -1
+    const across = axis === 0 ? 2 : 0
+    const secondaryAxes = model.item.countertop || model.type === 'tank' ? [across] : [1, across]
+    // Free both legs of a turn when an interface is close to a side wall.
+    return secondaryAxes.flatMap(secondary => {
+      const lower = position[secondary] > (secondary === 1 ? cabinet.height / 2 : 0) ? -1 : 1
+      return [lower, -lower].map(direction => ({ ...placement, position: position.map((value, index) => {
+        const offset = index === axis ? inward * radius * 2.5 : index === secondary ? direction * radius * 3.2 : 0
+        return millimeter(value + offset)
+      }) }))
+    })
+  })
 }
 
 function portReliefPlacements(placement, faults, context) {
@@ -323,8 +419,8 @@ function measure(scene, assembly, baseline, context) {
 }
 
 function resultScore(metrics) {
-  const { feasible, collisionCount, clearanceCount, invalidRoutes, invalidLocks, diagnosticCount, cutLengthMm, footprintMm2, moved } = metrics
-  return [invalidLocks, Number(!feasible), collisionCount, clearanceCount, invalidRoutes, diagnosticCount, cutLengthMm, footprintMm2, moved]
+  const { feasible, collisionCount, clearanceCount, invalidRoutes, invalidLocks, diagnosticCount, cutLengthMm, moved } = metrics
+  return [invalidLocks, Number(!feasible), collisionCount, clearanceCount, invalidRoutes, diagnosticCount, cutLengthMm, moved]
 }
 
 export function planAutomaticAssembly(nodes, edges, assembly, options = {}) {
@@ -354,6 +450,7 @@ export function planAutomaticAssembly(nodes, edges, assembly, options = {}) {
   const currentLayout = evaluate({ ...candidateBase, placements: utilities.placements, tubes })
   let best = fitsLocks(currentLayout) ? currentLayout : original
   const seen = new Set()
+  const repairBases = [best]
   function consider(placements, routeOrder = candidateBase.routeOrder) {
     if (attempts >= TRIAL_LIMIT) return
     const key = JSON.stringify([Object.values(placements).map(({ position, rotation, mount }) => [position, rotation, mount]), routeOrder])
@@ -362,44 +459,90 @@ export function planAutomaticAssembly(nodes, edges, assembly, options = {}) {
     const next = evaluate({ ...candidateBase, placements, tubes, ...(routeOrder ? { routeOrder } : {}) })
     if (!fitsLocks(next)) return
     if (compare(resultScore(next.metrics), resultScore(best.metrics)) < 0) best = next
+    return next
   }
   const movable = new Set([...models.keys()].filter(id => !searchContext.anchored.has(id)))
-  if (movable.size && seedPlacements) consider(Object.fromEntries(Object.entries(utilities.placements).map(([id, placement]) =>
-    [id, searchContext.anchored.has(id) ? placement : { ...placement, ...seedPlacements[id] }])))
-  if (movable.size) {
-    for (const [hand, shelf, structureFirst] of [[1, 1, true], [1, 1, false], [-1, 1, true], [1, -1, false]]) {
-      consider(greedyPlacement(models, utilities.placements, searchContext, { hand, shelf, structureFirst }))
+  if (movable.size && (currentLayout.metrics.collisionCount || currentLayout.metrics.clearanceCount)) {
+    for (const inset of [3, 1]) {
+      const placements = { ...utilities.placements }
+      let adjusted = false
+      for (const id of movable) {
+        const model = models.get(id)
+        const { item, geometry } = placedItem(model, placements[id], searchContext)
+        const fitted = bringInside(geometry, placements[id], searchContext, inset, item.countertop || model.type === 'tank')
+        adjusted ||= fitted !== placements[id]
+        placements[id] = fitted
+      }
+      if (adjusted) repairBases.push(consider(placements))
+      if (best.metrics.feasible) break
     }
   }
-  for (let pass = 0; pass < 2 && !best.metrics.feasible && attempts < TRIAL_LIMIT; pass++) {
+  if (movable.size && seedPlacements) repairBases.push(consider(Object.fromEntries(Object.entries(utilities.placements).map(([id, placement]) =>
+    [id, searchContext.anchored.has(id) ? placement : { ...placement, ...seedPlacements[id] }]))))
+  if (movable.size) {
+    for (const [hand, shelf, structureFirst] of [[1, 1, true], [1, 1, false], [-1, 1, true], [1, -1, false]]) {
+      repairBases.push(consider(greedyPlacement(models, utilities.placements, searchContext, { hand, shelf, structureFirst })))
+    }
+  }
+  const manual = edges.filter(edge => tubes[edge.id]?.waypoints?.length && !tubes[edge.id]?.lock).map(edge => edge.id)
+  function prioritizeFailed(placements, failed) {
+    const first = failed.map(route => route.edge.id)
+    if (!first.length) return
+    consider(placements, [...new Set([...manual, ...first])])
+    if (first.length > 1) consider(placements, [...new Set([...manual, ...first.toReversed()])])
+  }
+  for (let pass = 0; pass < 2 && !best.metrics.feasible && attempts < LOCAL_TRIAL_LIMIT; pass++) {
     const previous = best
     const failed = Object.values(best.scene.routes).filter(route => !route.valid && !route.locked)
-    const first = failed.map(route => route.edge.id)
-    if (first.length) {
-      const manual = edges.filter(edge => tubes[edge.id]?.waypoints?.length && !tubes[edge.id]?.lock).map(edge => edge.id)
-      consider(best.assembly.placements, [...new Set([...manual, ...first])])
-      if (first.length > 1) consider(best.assembly.placements, [...new Set([...manual, ...first.toReversed()])])
-    }
-    for (const [id, faults] of repairTargets(failed, movable).slice(0, 5)) {
-      if (attempts >= TRIAL_LIMIT || best.metrics.feasible) break
+    prioritizeFailed(best.assembly.placements, failed)
+    for (const [id, faults] of repairTargets(failed, best.diagnostics, movable).slice(0, 5)) {
+      if (attempts >= LOCAL_TRIAL_LIMIT || best.metrics.feasible) break
       const placements = best.assembly.placements
       const placed = new Map([...models].filter(([other]) => id !== other).map(([other, model]) =>
         [other, placedItem(model, placements[other], searchContext)]))
       const model = { ...models.get(id), placement: placements[id] }
-      const occupied = [...placed.values()].map(item => item.geometry)
-      const relief = portReliefPlacements(model.placement, faults, searchContext).filter(placement => {
-        const geometry = placedItem(model, placement, searchContext).geometry
-        const checked = checkPlacement(geometry, occupied, searchContext, true)
-        return !checked.collisions && !checked.locks && !checked.services && !checked.obstructedOthers
-      })
-      const refined = bestPlacements(model, placed, searchContext, { hand: 1, shelf: 1 }, 4, true).map(option => option.placement)
-      const order = best.assembly.routeOrder
-      for (const placement of [...relief, ...refined]) {
-        consider({ ...placements, [id]: placement }, order)
-        if (best.metrics.feasible) break
+      const { relief, nearby } = repairPlacements(model, faults, placed, searchContext)
+      const routeOrder = best.assembly.routeOrder
+      for (const placement of [...relief, ...nearby]) {
+        consider({ ...placements, [id]: placement }, routeOrder)
+        if (attempts >= LOCAL_TRIAL_LIMIT || best.metrics.feasible) break
       }
     }
     if (best === previous) break
+    repairBases.push(previous)
+  }
+  const alternatives = [...new Set([best, ...repairBases.filter(Boolean).sort((a, b) =>
+    compare(resultScore(a.metrics), resultScore(b.metrics)))])].slice(0, 3)
+  for (const candidate of alternatives) {
+    if (best.metrics.feasible || attempts >= TRIAL_LIMIT) break
+    const routes = Object.values(candidate.scene.routes)
+    const failed = routes.filter(route => !route.valid && !route.locked)
+    const placements = candidate.assembly.placements
+    const placed = new Map([...models].map(([id, model]) => [id, placedItem(model, placements[id], searchContext)]))
+    prioritizeFailed(placements, failed)
+    if (best.metrics.feasible) break
+    const targets = repairTargets(failed, candidate.diagnostics, movable).slice(0, 5)
+    const grouped = new Set()
+    const batches = targets.map(([id, faults]) => {
+      const otherParts = new Map([...placed].filter(([other]) => id !== other))
+      const model = { ...models.get(id), placement: placements[id] }
+      const { relief, corners, nearby } = repairPlacements(model, faults, otherParts, searchContext, true)
+      const group = closeComponents(id, routes, movable)
+      const groupKey = [...group].sort().join(',')
+      const together = grouped.has(groupKey) ? [] : shiftedGroup(group, placements, placed, searchContext)
+      grouped.add(groupKey)
+      return [...corners.map(placement => ({ ...placements, [id]: placement })),
+        ...relief.slice(0, 1).map(placement => ({ ...placements, [id]: placement })), ...together,
+        ...[...nearby, ...relief.slice(1)].map(placement => ({ ...placements, [id]: placement }))]
+    })
+    const trialEnd = Math.min(TRIAL_LIMIT, attempts + Math.max(10, Math.floor((TRIAL_LIMIT - attempts) / 2)))
+    for (let index = 0; index < Math.max(0, ...batches.map(batch => batch.length)); index++) {
+      if (attempts >= trialEnd || best.metrics.feasible) break
+      for (const batch of batches) {
+        if (batch[index]) consider(batch[index], candidate.assembly.routeOrder)
+        if (attempts >= trialEnd || best.metrics.feasible) break
+      }
+    }
   }
   const { scene: omitted, ...chosen } = best
   return { ...chosen, baselineMetrics: original.metrics, fixedIds: [...models.keys()].filter(id => context.anchored.has(id)), attempts }

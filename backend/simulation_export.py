@@ -167,7 +167,7 @@ def _series_rows(samples, labels):
            *(f"继电器 {labels.get(key, key)} (1=闭合)" for key in relays),
            *(f"{labels.get(node, node)} {CONTROL_LABELS.get(channel, channel)} {label}"
              for node, channel in controls for label in ("触发 (1=是)", "状态 (1=接通)", "延时 (s)",
-                                                       "下一切换时刻 (s)" if (node, channel) in changeovers else "接通时刻 (s)"))]
+                                                       "下一计时时刻 (s)" if (node, channel) in changeovers else "接通时刻 (s)"))]
     for row in samples:
         flows = mapping(row.get("flows_lmin"))
         switch = mapping(row.get("switches"))

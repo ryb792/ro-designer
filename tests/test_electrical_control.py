@@ -119,5 +119,21 @@ class ElectricalControlTests(unittest.TestCase):
         self.assertEqual(result['totals']['pump_runtime_s'], 0)
 
 
+    def test_yyc_triggered_cycle_finishes_each_sequence_then_accepts_another(self):
+        graph = relay_circuit(programmable=True)
+        timer = next(node for node in graph['nodes'] if node['id'] == 'relay1')
+        timer.update(component_id='yyc_2s', params={'yyc_mode': 'P-45', 'yyc_a_s': 0.25,
+                                                    'yyc_b_s': 0.5, 'yyc_c_count': 2})
+        params(graph, 'n16')['action'] = 'standby'
+        schedule = [event(at, 'n16', 'action', action) for at, action in
+                    [(1, 'make_water'), (1.1, 'standby'), (3, 'make_water'), (3.1, 'standby')]]
+        result = simulate(request(graph, 5, pressure_bar=1.9, events=schedule, sample_interval_s=5), LIB)
+        self.assertEqual(result['status'], 'completed', result['diagnostics'])
+        changes = [(row['time_s'], row['after']) for row in result['events']
+                   if row['kind'] == 'relay_change' and row['component_id'] == 'relay1']
+        self.assertEqual(changes, [(1, True), (1.25, False), (1.75, True), (2, False),
+                                   (3, True), (3.25, False), (3.75, True), (4, False)])
+
+
 if __name__ == '__main__':
     unittest.main()
