@@ -134,6 +134,47 @@ class ElectricalControlTests(unittest.TestCase):
         self.assertEqual(changes, [(1, True), (1.25, False), (1.75, True), (2, False),
                                    (3, True), (3.25, False), (3.75, True), (4, False)])
 
+    def test_complete_board_timer_relay_pump_chain_records_distinct_signals(self):
+        graph = relay_circuit(programmable=True)
+        timer = next(node for node in graph['nodes'] if node['id'] == 'relay1')
+        timer.update(component_id='yyc_2s', params={'yyc_mode': 'P-22', 'yyc_a_s': 0.5})
+        params(graph, 'n16')['action'] = 'standby'
+        add_component(graph, 'coil-relay', 'relay')
+        unwire(graph, 'relay1', 'no', 'n5', 'e1')
+        wire(graph, 'relay1', 'no', 'coil-relay', 'c_plus')
+        wire(graph, 'n17', 'e_minus', 'coil-relay', 'c_minus')
+        wire(graph, 'n17', 'e_plus', 'coil-relay', 'com')
+        wire(graph, 'coil-relay', 'no', 'n5', 'e1')
+        schedule = [event(1, 'n16', 'action', 'make_water'), event(3, 'n16', 'action', 'standby'),
+                    event(4, 'n17', 'enabled', False)]
+        result = simulate(request(graph, 5, pressure_bar=1.9, events=schedule, sample_interval_s=5), LIB)
+        self.assertEqual(result['status'], 'completed', result['diagnostics'])
+        at = {row['time_s']: row for row in result['samples']}
+        waiting = at[1]['electrical_status']
+        self.assertTrue(waiting['n16']['powered'])
+        self.assertTrue(waiting['n16']['outputs']['o_pump'])
+        self.assertEqual(waiting['relay1'], {'kind': 'yyc_2s', 'powered': True, 'signal': True, 'contact': 'nc'})
+        self.assertFalse(waiting['coil-relay']['coil'])
+        self.assertFalse(at[1]['pumps']['n6'])
+        running = at[1.5]['electrical_status']
+        self.assertEqual(running['relay1']['contact'], 'no')
+        self.assertTrue(running['coil-relay']['coil'])
+        self.assertTrue(at[1.5]['pumps']['n6'])
+        self.assertEqual(at[3]['electrical_status']['relay1']['contact'], 'nc')
+        self.assertTrue(at[3]['electrical_status']['relay1']['powered'])
+        self.assertFalse(at[4]['electrical_status']['relay1']['powered'])
+        self.assertFalse(at[4]['electrical_status']['n16']['powered'])
+        self.assertGreater(at[1.5]['electrical_capacity']['draw_a'], at[1]['electrical_capacity']['draw_a'])
+        changes = [(row['time_s'], row['kind'], row['component_id'], row['after']) for row in result['events']]
+        self.assertIn((1, 'electrical_signal_change', 'relay1', True), changes)
+        self.assertIn((1.5, 'relay_coil_change', 'coil-relay', True), changes)
+        self.assertIn((3, 'relay_coil_change', 'coil-relay', False), changes)
+        self.assertIn((4, 'electrical_power_change', 'relay1', False), changes)
+        exported, events = dynamic_csv({'result': result}, LIB)
+        self.assertIn('relay1 IN 信号 (1=有效)', exported.decode('utf-8-sig'))
+        self.assertIn('COM → NC', exported.decode('utf-8-sig'))
+        self.assertIn('线圈通断', events.decode('utf-8-sig'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -129,15 +129,20 @@ def _validate_graph(graph, components, mode):
         end_port = ports.get(target, {}).get(end)
         if start_port is None or end_port is None:
             raise ValueError(f"非法连线端口 {source}:{start} → {target}:{end}")
-        if source == target:
-            raise ValueError(f"元件 {source} 的端口不能互相连接")
+        electric = bool(start_port.get("elec"))
+        if electric != bool(end_port.get("elec")):
+            raise ValueError(f"水路和电气端子不能相连（{source}:{start} → {target}:{end}）")
+        if source == target and (a == b or not electric):
+            name = components[by_id[source]["component_id"]]["name"]
+            start_label, end_label = start_port.get("label", start), end_port.get("label", end)
+            if a == b:
+                raise ValueError(f"{name}（{source}）的端口 {start_label} 不能连接到自身")
+            raise ValueError(f"{name}（{source}）的水口 {start_label} 和 {end_label} 不能互相连接")
         link = frozenset((a, b))
         if link in connections:
             raise ValueError(f"重复连线 {source}:{start} → {target}:{end}")
         connections.add(link)
-        if bool(start_port.get("elec")) != bool(end_port.get("elec")):
-            raise ValueError(f"水路和电气端子不能相连（{source}:{start} → {target}:{end}）")
-        if start_port.get("elec"):
+        if electric:
             continue
         if start_port.get("dir") == "in" or end_port.get("dir") == "out":
             raise ValueError(f"水路端口方向不符（{source}:{start} → {target}:{end}）")

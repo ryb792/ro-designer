@@ -15,8 +15,14 @@ EVENT_LABELS = {
     "external_change": "工况切换", "contact_change": "触点切换", "pump_start": "泵启动", "pump_stop": "泵停止",
     "valve_change": "阀门切换", "tank_empty": "排空", "tank_charging": "开始储水", "rated_pressure": "达到压力或储量上限",
     "relay_change": "继电器触点切换", "control_output_change": "电脑板输出切换",
+    "electrical_power_change": "供电切换", "electrical_signal_change": "输入信号切换", "relay_coil_change": "线圈通断",
 }
 CONTROL_LABELS = {"o_pump": "泵输出", "o_inlet": "进水阀输出", "o_flush": "冲洗阀输出", "contact": "COM/NO 触点"}
+ELECTRICAL_LABELS = {
+    "powered": "供电 (1=通电)", "signal": "IN 信号 (1=有效)", "coil": "线圈 (1=通电)", "contact": "触点",
+    "o_pump": "泵输出 (1=开启)", "o_inlet": "进水阀输出 (1=开启)", "o_flush": "冲洗阀输出 (1=开启)",
+}
+RELAY_CONTACT_TEXT = {"no": "COM → NO", "nc": "COM → NC", "open": "COM 与 NO 断开"}
 FLOW_COLUMNS = (
     ("tank", "桶净流量"), ("inlet", "进水"), ("membrane", "膜产水"), ("faucet", "龙头取水"),
     ("waste", "排水"), ("flush", "冲洗"),
@@ -143,6 +149,26 @@ def _step(value):
     return int(value) if isinstance(value, bool) else None
 
 
+def _electrical_value(device, key):
+    return mapping(device.get('outputs')).get(key, device.get(key))
+
+
+def _electrical_columns(samples):
+    known = {}
+    for row in samples:
+        for node, device in mapping(row.get('electrical_status')).items():
+            fields = known.setdefault(node, set())
+            fields.update(key for key in ELECTRICAL_LABELS if _electrical_value(mapping(device), key) is not None)
+    return [(node, key) for node in sorted(known) for key in ELECTRICAL_LABELS if key in known[node]]
+
+
+def _electrical_cell(status, node, key):
+    value = _electrical_value(mapping(status.get(node)), key)
+    if key == 'contact':
+        return RELAY_CONTACT_TEXT.get(value) if isinstance(value, str) else None
+    return _step(value)
+
+
 def _series_rows(samples, labels):
     def ids(field):
         return sorted({key for row in samples for key in mapping(row.get(field))})
@@ -155,6 +181,7 @@ def _series_rows(samples, labels):
                        for channel in mapping(rules)})
     changeovers = {(node, channel) for row in samples for node, rules in mapping(row.get("control_rules")).items()
                    for channel, state in mapping(rules).items() if mapping(state).get("mode")}
+    electrical = _electrical_columns(samples)
     yield ["时间 (s)", "采样相位", *(label for _, label in TANK_COLUMNS),
            *(f"{label} (L/min)" for _, label in FLOW_COLUMNS),
            *(f"泵 {labels.get(key, key)} (1=运行)" for key in pumps),
@@ -167,12 +194,14 @@ def _series_rows(samples, labels):
            *(f"继电器 {labels.get(key, key)} (1=闭合)" for key in relays),
            *(f"{labels.get(node, node)} {CONTROL_LABELS.get(channel, channel)} {label}"
              for node, channel in controls for label in ("触发 (1=是)", "状态 (1=接通)", "延时 (s)",
-                                                       "下一计时时刻 (s)" if (node, channel) in changeovers else "接通时刻 (s)"))]
+                                                       "下一计时时刻 (s)" if (node, channel) in changeovers else "接通时刻 (s)")),
+           *(f"{labels.get(node, node)} {ELECTRICAL_LABELS[key]}" for node, key in electrical)]
     for row in samples:
         flows = mapping(row.get("flows_lmin"))
         switch = mapping(row.get("switches"))
         phase = row.get("phase")
         control = mapping(row.get("control_rules"))
+        circuit = mapping(row.get("electrical_status"))
         states = (mapping(mapping(control.get(node)).get(channel)) for node, channel in controls)
         yield [row["time_s"], PHASE_LABELS.get(phase) if isinstance(phase, str) else None,
                *(row.get(key) for key, _ in TANK_COLUMNS), *(flows.get(key) for key, _ in FLOW_COLUMNS),
@@ -185,7 +214,8 @@ def _series_rows(samples, labels):
                *(mapping(row.get("quality")).get(key) for key, _ in quality_columns),
                *(_step(mapping(row.get("relay_closed")).get(key)) for key in relays),
                *(value for state in states for value in (_step(state.get("condition")), _step(state.get("energized")),
-                                                         state.get("delay_s"), state.get("due_s")))]
+                                                         state.get("delay_s"), state.get("due_s"))),
+               *(_electrical_cell(circuit, node, key) for node, key in electrical)]
 
 
 def _event_rows(events, labels):

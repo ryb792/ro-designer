@@ -151,3 +151,4 @@
   .cad-toolbar { padding-inline: 5px; }
   .cad-status { flex-wrap: wrap; }
 }
+.cad-line-layers { display: flex; align-items: center; gap: 10px; }

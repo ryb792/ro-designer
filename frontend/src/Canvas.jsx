@@ -1,10 +1,11 @@
-import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlow, Handle, Position, Background, Controls, MiniMap, SelectionMode, MarkerType,
          useReactFlow, useStoreApi, applyNodeChanges, applyEdgeChanges } from 'reactflow'
 import { CompIcon } from './icons.jsx'
 import { getComponentFlow } from './componentFlow.js'
 import { schematicLayout } from './schematicLayout.js'
-import { schematicWireLanes, terminalLimit } from './electricalConnections.js'
+import { terminalLimit } from './electricalConnections.js'
+import { schematicWireRoutes } from './schematicWireRoutes.js'
 import SchematicFlowEdge from './SchematicFlowEdge.jsx'
 import SchematicWireEdge from './SchematicWireEdge.jsx'
 import './schematic.css'
@@ -28,7 +29,7 @@ function paramSummary(compDef, params) {
 const compactPortNames = { '入（纯水侧）': '纯水入', '出（膜进水端）': '膜进水出' }
 
 const CompNode = memo(function CompNode({ data, selected }) {
-  const { compDef, params, resultInfo, terminalCounts } = data
+  const { compDef, params, resultInfo, terminalCounts, showWater, showElectrical } = data
   const { width, height, headerTop, footerTop, ports } = schematicLayout(compDef)
   const summary = paramSummary(compDef, params)
   const readings = resultInfo ? [
@@ -48,6 +49,7 @@ const CompNode = memo(function CompNode({ data, selected }) {
         const style = vertical ? { top: p.anchor } : { left: p.anchor }
         const medium = p.elec ? '电气端子' : '水路端口'
         const count = terminalCounts?.get(p.id) || 0
+        const portHidden = p.elec ? !showElectrical : !showWater
         const limit = p.elec ? terminalLimit(p, params) : null
         const exceeded = limit !== null && count > limit
         const name = `${compDef.name} · ${medium} ${p.label}`
@@ -55,9 +57,9 @@ const CompNode = memo(function CompNode({ data, selected }) {
         return (
           <React.Fragment key={p.id}>
             <Handle id={p.id} type="source" position={SIDE_POS[p.side]}
-              className={`port port-${p.side}${p.elec ? ' port-elec' : ''}${exceeded ? ' port-over-capacity' : ''}`}
-              aria-label={name} title={description} style={style} />
-            <span className={`schematic-port-label port-label-${p.side}${p.elec ? ' port-label-elec' : ''}`}
+              className={`port port-${p.side}${p.elec ? ' port-elec' : ''}${exceeded ? ' port-over-capacity' : ''}${portHidden ? ' schematic-layer-hidden' : ''}`}
+              data-junction={p.elec && count > 1 ? 'true' : undefined} aria-label={name} title={description} style={style} />
+            <span className={`schematic-port-label port-label-${p.side}${p.elec ? ' port-label-elec' : ''}${portHidden ? ' schematic-layer-hidden' : ''}`}
               data-port-id={p.id} style={style} aria-hidden="true">
               {compactPortNames[p.label] || p.label}
             </span>
@@ -77,11 +79,19 @@ const ELECTRIC_COLOR = '#ad7626'
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
                                  onSelect, cancelCount, arrangeCount, showMap, result, showResult,
-                                 edgeMarks, flowPlaying, computedFlow, terminalCounts }) {
+                                 edgeMarks, flowPlaying, computedFlow, terminalCounts, showWater = true, showElectrical = true }) {
   const { screenToFlowPosition, fitView } = useReactFlow()
   const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
   const cancelledConnection = useRef(false)
+  const lastStationaryNodes = useRef(nodes)
+  const draggingNodes = new Set(nodes.filter(node => node.dragging).map(node => node.id))
+  const dragging = draggingNodes.size > 0
+  const routeNodes = dragging ? lastStationaryNodes.current : nodes
+
+  useLayoutEffect(() => {
+    if (!dragging) lastStationaryNodes.current = nodes
+  }, [dragging, nodes])
 
   useEffect(() => {
     if (!arrangeCount) return
@@ -110,7 +120,7 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
   // 渲染层合并仿真结果：压力（元件端口所在 junction）、流量（元件路径合计）、TDS
   function decorate(node) {
     const counts = terminalCounts?.get(node.id)
-    if (counts) node = { ...node, data: { ...node.data, terminalCounts: counts } }
+    node = { ...node, data: { ...node.data, terminalCounts: counts, showWater, showElectrical } }
     if (!showResult || !result?.ok) return node
     const firstPort = node.data.compDef.ports?.[0]?.id || 'in'
     const jn = result.nodes.find(n => n.members.includes(`${node.id}:${firstPort}`))
@@ -132,7 +142,8 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
 
   const flowPaths = new Map(nodes.map(node => [node.id, getComponentFlow(node.data.compDef)]))
   const playback = edgeMarks?.(edges)
-  const wireLanes = schematicWireLanes(nodes, edges)
+  const wireRoutes = useMemo(() => showElectrical ? schematicWireRoutes(routeNodes, edges, showWater) : new Map(),
+    [routeNodes, edges, showWater, showElectrical])
   const styledEdges = edges.map(edge => {
     const electrical = edge.data?.elec
     const color = edge.selected ? '#115eae' : electrical ? ELECTRIC_COLOR : WATER_COLOR
@@ -141,8 +152,10 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
     const active = playback?.get(edge.id)
     const direction = computedFlow ? active?.direction : Number(Boolean(directed || active))
     const arrow = { type: MarkerType.ArrowClosed, color, width: 13, height: 13 }
+    const moving = draggingNodes.has(edge.source) || draggingNodes.has(edge.target)
     return { ...edge, type: electrical ? 'schematicWire' : 'schematicFlow', pathOptions: { borderRadius: 12, offset: 16 },
-      data: { ...edge.data, wireLanes: wireLanes.get(edge.id), playbackDirection: active?.direction,
+      hidden: edge.hidden || (electrical ? !showElectrical : !showWater), zIndex: electrical ? 1 : edge.zIndex,
+      data: { ...edge.data, wireRoute: moving ? null : wireRoutes.get(edge.id), playbackDirection: active?.direction,
         playbackSpeed: flowPlaying ? active?.speed : 0 },
       style: { ...edge.style, stroke: color, strokeWidth: edge.selected ? 2.8 : 2,
         strokeDasharray: electrical ? '5 4' : undefined },

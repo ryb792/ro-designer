@@ -1,8 +1,11 @@
 .schematic-canvas {
   --schematic-water: #207b8e;
   --schematic-electrical: #a96f22;
-  background: #f1f6fa;
+  --schematic-background: #f1f6fa;
+  background: var(--schematic-background);
 }
+.schematic-wire-bridge-halo { stroke: var(--schematic-background); }
+.schematic-layer-hidden { visibility: hidden; }
 
 .schematic-node {
   --component-ink: #416681;
@@ -76,6 +79,14 @@
   background: #d39b46;
   border-radius: 3px;
   box-shadow: 0 0 0 1px #9a6924;
+}
+.schematic-node .react-flow__handle.port-elec[data-junction]::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: #65411b;
+  pointer-events: none;
 }
 .schematic-node .react-flow__handle.port-left { left: 0; transform: translate(-50%, -50%); }
 .schematic-node .react-flow__handle.port-right { right: 0; transform: translate(50%, -50%); }

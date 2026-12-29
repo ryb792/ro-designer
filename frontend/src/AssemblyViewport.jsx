@@ -12,7 +12,7 @@ import { assemblyPointerMode, frameBox } from './view3d.js'
 const radians = Math.PI / 180
 
 export default function AssemblyViewport(props) {
-  const { scene, cabinet, selection, mode, firstPort, workPoint, showWires, showFlow, snap, view, onView } = props
+  const { scene, cabinet, selection, mode, firstPort, workPoint, showWater = true, showWires, showFlow, snap, view, onView } = props
   const host = useRef(null)
   const engine = useRef(null)
   const overlays = useRef(new Map())
@@ -253,10 +253,10 @@ export default function AssemblyViewport(props) {
     groups.clear()
     const models = populateAssemblyModels(components, scene, { selection, showFlow, showServiceSpace })
     for (const [id, model] of models.groups) groups.set(id, model)
-    populateAssemblyRoutes(pipeGroup, scene, { selection, showWires })
+    populateAssemblyRoutes(pipeGroup, scene, { selection, showWater, showWires })
     current.setBounds(models.bounds.expandByObject(pipeGroup))
     requestRender()
-  }, [scene, cabinet, selection, showWires, showFlow, showServiceSpace])
+  }, [scene, cabinet, selection, showWater, showWires, showFlow, showServiceSpace])
 
   useLayoutEffect(() => {
     const current = engine.current
@@ -282,7 +282,7 @@ export default function AssemblyViewport(props) {
         gizmo.attach(object)
       }
     } else if ((selection?.kind === 'tube' || selection?.kind === 'wire') && workPoint != null) {
-      const route = selection.kind === 'tube' ? scene.routes[selection.id]
+      const route = selection.kind === 'tube' ? showWater && scene.routes[selection.id]
         : showWires && scene.wires.find(wire => wire.edge.id === selection.id)
       const point = route?.locked ? null : route?.waypoints?.[workPoint]
       if (point) {
@@ -296,7 +296,7 @@ export default function AssemblyViewport(props) {
       }
     }
     requestRender()
-  }, [scene, selection, mode, workPoint, snap, showWires, showFlow, showServiceSpace])
+  }, [scene, selection, mode, workPoint, snap, showWater, showWires, showFlow, showServiceSpace])
 
   useEffect(() => {
     if (view) engine.current?.setView(view.preset)
@@ -316,7 +316,7 @@ export default function AssemblyViewport(props) {
     <div className={`cad-host cad-mode-${mode}`} ref={host}>
       {error && <div className="cad-error" role="alert">{error}</div>}
       {!error && portItems.flatMap(item => Object.values(item.ports)
-        .filter(port => port.medium === 'water' || showWires)
+        .filter(port => port.medium === 'water' ? showWater : showWires)
         .map(port => {
           const key = `${item.id}:${port.id}`
           const active = firstPort?.componentId === item.id && firstPort?.id === port.id

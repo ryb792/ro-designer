@@ -256,10 +256,32 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
                         'action': params.get('action', 'make_water'),
                         'outputs_on': [output for owner, output, _ in outputs if owner == nid]}
                   for nid, (kind, params) in elements.items() if kind == 'controller'}
+    status = {}
+    for nid, (kind, params) in elements.items():
+        if kind == 'power':
+            limit = params.get('max_a', 2.0)
+            status[nid] = {'kind': kind, 'powered': nid in powered_sources and nid not in nets.shorted,
+                           'limit_a': limit if number(limit) and limit >= 0 else None}
+        elif kind == 'controller':
+            board = controller[nid]
+            status[nid] = {'kind': kind, 'powered': board['input'],
+                           'outputs': {channel: channel in board['outputs_on'] for channel in BOARD_OUTPUTS}}
+        elif kind == 'relay':
+            status[nid] = {'kind': kind, 'coil': nets.source(nid, 'c_plus', 'c_minus') is not None,
+                           'contact': 'no' if nid in relays else 'open'}
+        elif kind in ('programmable_relay', 'yyc_2s'):
+            status[nid] = {'kind': kind, 'powered': nets.source(nid, 'dc_plus', 'dc_minus') is not None,
+                           'signal': nets.source(nid, 'i_plus', 'i_minus') is not None,
+                           'contact': 'no' if nid in relays else ('nc' if kind == 'yyc_2s' else 'open')}
+    for load in loads:
+        controlled = bool(sources and load['wired'])
+        status[load['id']] = {'kind': load['comp_id'], 'powered': load['powered'] if controlled else None,
+                              'circuit_controlled': controlled}
     pending = [state['due_s'] for rules_at in states.values() for state in rules_at.values() if state['due_s'] is not None]
     capacity = [elements[nid][1].get('max_a', 2.0) for nid in powered_sources]
     return {'loads': loads, 'load_state': load_state, 'relay_closed': {nid: nid in relays for nid in relay_ids},
             'controller': controller, 'sources': sources, 'rule_states': states, 'warnings': sorted(warnings),
+            'electrical_status': status,
             'timer_started': started, 'next_timer_s': min(pending, default=None),
             'total_current_a': round(sum(load['current_a'] for load in loads), 2),
             'supply_max_a': max((x if number(x) and x >= 0 else 2.0 for x in capacity), default=None)}

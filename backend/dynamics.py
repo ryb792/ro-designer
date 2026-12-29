@@ -57,12 +57,16 @@ def next_contact(sense, previous):
 
 def _state_summary(snapshot, contacts):
     electrical = snapshot['electrical']
+    devices = electrical['electrical_status']
+    active_supplies = [device for device in devices.values() if device['kind'] == 'power' and device['powered']]
+    limit = active_supplies[0]['limit_a'] if len(active_supplies) == 1 else None
     return {
         "switches": {cid: {**sense, "contact": contacts[cid]}
                      for cid, sense in snapshot["switches"].items()},
         "pumps": snapshot["pumps"], "valves": snapshot["valves"],
         "relay_closed": electrical["relay_closed"], "controller": electrical["controller"],
-        "control_rules": electrical["rule_states"],
+        "control_rules": electrical["rule_states"], "electrical_status": devices,
+        **({'electrical_capacity': {'draw_a': electrical['total_current_a'], 'limit_a': limit}} if active_supplies else {}),
     }
 
 
@@ -185,10 +189,14 @@ class Simulation:
     def _control_events(self, old_snapshot, old_contacts):
         old_electrical = old_snapshot['electrical'] if old_snapshot else {}
         electrical = self.snapshot['electrical']
+        self._electrical_events(old_electrical, electrical)
         for cid, closed in electrical['relay_closed'].items():
             previous = old_electrical.get('relay_closed', {}).get(cid, False)
             if previous != closed:
-                self._event('relay_change', cid, '继电器常开触点闭合' if closed else '继电器常开触点断开', previous, closed)
+                contact = electrical['electrical_status'][cid]['contact']
+                reason = {'no': '继电器吸合，COM 接通 NO', 'nc': '继电器释放，COM 接通 NC',
+                          'open': '继电器释放，COM 与 NO 断开'}[contact]
+                self._event('relay_change', cid, reason, previous, closed)
         channel_labels = {'o_pump': '泵', 'o_inlet': '进水阀', 'o_flush': '冲洗阀'}
         for cid, board in electrical['controller'].items():
             previous = old_electrical.get('controller', {}).get(cid, {}).get('outputs_on', [])
@@ -243,6 +251,20 @@ class Simulation:
                 previous = old_snapshot["valves"].get(cid)
                 if opened != previous:
                     self._event("valve_change", cid, "阀门按当前驱动切换", previous, opened)
+
+    def _electrical_events(self, old, current):
+        fields = (('powered', 'electrical_power_change', '供电接通', '供电断开'),
+                  ('signal', 'electrical_signal_change', 'IN 信号有效', 'IN 信号撤销'),
+                  ('coil', 'relay_coil_change', '线圈通电', '线圈断电'))
+        for cid, status in current['electrical_status'].items():
+            if 'circuit_controlled' in status:
+                continue  # Pump and valve transitions already have their own events.
+            before = old.get('electrical_status', {}).get(cid, {})
+            for field, kind, on, off in fields:
+                active = status.get(field)
+                previous = before.get(field, False)
+                if isinstance(active, bool) and previous != active:
+                    self._event(kind, cid, on if active else off, previous, active)
 
     def _trial(self, seconds):
         if self.quality is not None:

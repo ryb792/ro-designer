@@ -1,4 +1,5 @@
 import { recordsCsv } from './cutList.js'
+import { RELAY_CONTACT_TEXT, electricalColumns, electricalFieldValue } from './electricalControl.js'
 
 const US_GALLON_L = 3.785411784
 const AMBIENT_BAR = 1.01325
@@ -48,6 +49,7 @@ export const EVENT_LABELS = {
   external_change: '工况切换', contact_change: '触点切换', pump_start: '泵启动', pump_stop: '泵停止',
   valve_change: '阀门切换', tank_empty: '排空', tank_charging: '开始储水', rated_pressure: '桶压力或储量达到上限',
   relay_change: '继电器触点切换', control_output_change: '电脑板输出切换',
+  electrical_power_change: '供电切换', electrical_signal_change: '输入信号切换', relay_coil_change: '线圈通断',
 }
 
 const EVENT_FIELDS = {
@@ -88,13 +90,15 @@ export function dynamicTargets(graph, lib) {
   const switchNodes = info.filter(target => ['high_switch', 'low_switch'].includes(target.kind))
   const timerTargets = info.filter(target => target.fields.length)
   const manualFlush = info.find(target => target.kind === 'flush_valve_2way' && !target.wired)
-  const flushKit = info.find(target => target.kind === 'flush_kit')
-  const control = info.find(target => target.kind === 'controller' && graph.edges.some(edge => {
+  const wiredPureFlush = info.some(target => target.kind === 'flush_valve_2way' && target.wired)
+  const flushKit = info.find(target => target.kind === 'flush_kit' && !target.wired)
+  const control = info.find(target => target.kind === 'controller'
+    && (target.param('control_rules')?.o_flush?.source ?? 'mode') === 'mode' && graph.edges.some(edge => {
     const output = edge.from_node === target.id && /^o_flush_[pm]$/.test(edge.from_port)
       ? edge.to_node : edge.to_node === target.id && /^o_flush_[pm]$/.test(edge.to_port) ? edge.from_node : null
     return info.some(node => node.id === output && node.kind === 'flush_valve_2way')
   }))
-  return { info, tanks, switchNodes, timerTargets, manualFlush, flushKit, control,
+  return { info, tanks, switchNodes, timerTargets, manualFlush, wiredPureFlush, flushKit, control,
     faucets: info.filter(target => target.kind === 'faucet') }
 }
 
@@ -252,18 +256,24 @@ export function dynamicCsv(result, type, labels = new Map()) {
     const pumps = controlIds('pumps'), valves = controlIds('valves'), switches = controlIds('switches')
     const flushSources = controlIds('flush_source_tds_ppm')
     const qualityColumns = result.quality ? QUALITY_SERIES_COLUMNS : []
+    const circuitColumns = electricalColumns(samples)
     return recordsCsv([
       ['时间 (s)', '采样相位', '桶储水量 (L)', '桶表压 (bar)', '桶口表压 (bar)', '桶水 TDS (ppm)', '桶盐量 (mg)',
         ...FLOW_COLUMNS.map(([, label]) => `${label} (L/min)`),
         ...pumps.map(id => `泵 ${nodeLabel(id)} (1=运行)`), ...valves.map(id => `阀 ${nodeLabel(id)} (1=开)`),
         ...switches.flatMap(id => [`开关 ${nodeLabel(id)} (1=闭合)`, `感压 ${nodeLabel(id)} (bar)`]),
-        ...flushSources.map(id => `冲洗进水 ${nodeLabel(id)} TDS (ppm)`), ...qualityColumns.map(([, label]) => label)],
+        ...flushSources.map(id => `冲洗进水 ${nodeLabel(id)} TDS (ppm)`), ...qualityColumns.map(([, label]) => label),
+        ...circuitColumns.map(({ id, label, states }) => `${nodeLabel(id)} ${label}${states ? ` (1=${states[1]})` : ''}`)],
       ...samples.map(row => [row.time_s, PHASE_LABELS[row.phase], row.tank_volume_l, row.tank_pressure_bar,
         row.tank_port_pressure_bar, row.tank_tds_ppm, row.tank_salt_mg,
         ...FLOW_COLUMNS.map(([key]) => row.flows_lmin?.[key]),
         ...pumps.map(id => asStep(row.pumps?.[id])), ...valves.map(id => asStep(row.valves?.[id])),
         ...switches.flatMap(id => [asStep(row.switches?.[id]?.contact), row.switches?.[id]?.pressure_bar]),
-        ...flushSources.map(id => row.flush_source_tds_ppm?.[id]), ...qualityColumns.map(([key]) => row.quality?.[key])]),
+        ...flushSources.map(id => row.flush_source_tds_ppm?.[id]), ...qualityColumns.map(([key]) => row.quality?.[key]),
+        ...circuitColumns.map(({ id, key, states }) => {
+          const value = electricalFieldValue(row.electrical_status?.[id], key)
+          return states ? asStep(value) : RELAY_CONTACT_TEXT[value]
+        })]),
     ])
   }
   if (type === 'events') return recordsCsv([

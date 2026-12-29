@@ -5,7 +5,7 @@ import { buildAssembly, edgeId, makeAssembly } from '../src/assembly.js'
 import { createAssemblyViewCamera } from '../src/assemblyCapture.js'
 import { clearGroup, populateAssemblyModels, populateAssemblyRoutes } from '../src/assemblyScene.js'
 import { assemblyPointerMode, frameBox } from '../src/view3d.js'
-import { routeWirePaths } from '../src/wirePaths.js'
+import { routeWirePaths, wireDisplayPaths } from '../src/wirePaths.js'
 
 const presets = [[0.78, 0.55, 1], [0, 1, 0.001], [0, 0, 1], [1, 0, 0]]
 
@@ -59,6 +59,61 @@ test('saved wire waypoints render as an optional selectable dashed line', () => 
   assert.ok(group.children[0].material.isLineDashedMaterial)
   assert.deepEqual(group.children[0].userData.selection, selection)
   assert.equal(group.children[0].geometry.attributes.position.count, 4)
+  clearGroup(group)
+})
+
+test('wire display provides separate lanes beside water and neighboring wires', () => {
+  const first = wire('first', [0, 0, 0], [100, 0, 0])
+  const second = wire('second', [0, 2, 0], [100, 2, 0])
+  const routes = routeWirePaths([first, second])
+  const pipe = { points: [[-5, 0, 0], [105, 0, 0]], radius: 3.175 }
+  const [upper, lower] = wireDisplayPaths(routes, [pipe])
+
+  assert.deepEqual(upper.points, routes[0].points)
+  assert.deepEqual(lower.points, routes[1].points)
+  const laneCenter = route => {
+    const i = route.displayPoints.findIndex(([x]) => x >= 50)
+    const first = route.displayPoints[i - 1]
+    const second = route.displayPoints[i]
+    const t = (50 - first[0]) / (second[0] - first[0])
+    return [1, 2].map(axis => first[axis] + t * (second[axis] - first[axis]))
+  }
+  const [a, b] = [upper, lower].map(laneCenter)
+  assert(Math.hypot(...a) >= 9)
+  assert(Math.hypot(...b) >= 9)
+  assert(Math.hypot(a[0] - b[0], a[1] - b[1]) >= 6)
+  for (const route of [upper, lower]) {
+    assert.deepEqual(route.displayPoints[0], route.start.position)
+    assert.deepEqual(route.displayPoints.at(-1), route.end.position)
+  }
+})
+
+test('3D crossings rise into dashed bridges without changing wires, waypoints or terminal junctions', () => {
+  const across = wire('across', [0, 0, -40], [0, 0, 40], { waypoints: [[0, 0, -20], [0, 0, 0]] })
+  const acrossWire = wire('across-wire', [40, 0, -40], [40, 0, 40])
+  const horizontal = wire('horizontal', [20, 0, 0], [60, 0, 0])
+  const shared = wire('shared', [60, 0, 0], [60, 0, -30])
+  const source = routeWirePaths([across, horizontal, acrossWire, shared])
+  const pipe = { points: [[-20, 0, 0], [20, 0, 0]], radius: 3.175 }
+  const [waterCrossing, , wireCrossing, terminalJunction] = wireDisplayPaths(source, [pipe])
+
+  assert.deepEqual(waterCrossing.points, source[0].points)
+  assert.deepEqual(waterCrossing.waypoints, [[0, 0, -20], [0, 0, 0]])
+  assert.ok(waterCrossing.displayPoints.some(([x, y, z]) => x === 0 && y > 8 && Math.abs(z) < 1e-9))
+  assert.ok(wireCrossing.displayPoints.some(([x, y, z]) => x === 40 && y > 6 && Math.abs(z) < 1e-9))
+  assert.deepEqual(terminalJunction.displayPoints, source[3].points)
+
+  const group = new Group()
+  const tube = { edge: { id: 'tube' }, points: pipe.points, valid: true, profile: { outerDiameter: 6.35 }, start: { id: 'out' } }
+  const scene = { routes: { tube }, wires: source }
+  populateAssemblyRoutes(group, scene, { showWires: true, showWater: false })
+  assert(group.children.every(child => child.isLine && child.material.isLineDashedMaterial))
+  assert.equal(group.children.length, source.length)
+  assert.equal(group.children[0].geometry.attributes.position.count, waterCrossing.displayPoints.length)
+  clearGroup(group)
+  populateAssemblyRoutes(group, scene, { showWires: false, showWater: true })
+  assert.equal(group.children.length, 1)
+  assert.equal(group.children[0].userData.selection.kind, 'tube')
   clearGroup(group)
 })
 

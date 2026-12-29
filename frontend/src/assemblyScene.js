@@ -6,6 +6,7 @@ import {
 } from 'three'
 import { makeComponentModel } from './components3d.js'
 import { makeFlowMarks } from './flowMarks.js'
+import { wireDisplayPaths } from './wirePaths.js'
 
 const CAD_COLOR = '#f4f7fa'
 export const VIEW_DIRECTIONS = {
@@ -162,11 +163,17 @@ export function populateAssemblyModels(group, scene, { selection, showFlow, show
   return { bounds, groups }
 }
 
-export function populateAssemblyRoutes(group, scene, { selection, showWires } = {}) {
-  for (const route of Object.values(scene.routes)) {
+function visibleTubePoints(route) {
+  if (route.points?.length > 1) return route.points
+  return route.locked ? [] : [route.start.position, route.end.position]
+}
+
+export function populateAssemblyRoutes(group, scene, { selection, showWater = true, showWires } = {}) {
+  const routes = Object.values(scene.routes)
+  if (showWater) for (const route of routes) {
     const active = selection?.kind === 'tube' && selection.id === route.edge.id
-    if (route.locked && !(route.points?.length > 1)) continue
-    const points = route.points?.length > 1 ? route.points : [route.start.position, route.end.position]
+    const points = visibleTubePoints(route)
+    if (points.length < 2 || points.some(point => !point)) continue
     let mesh
     if (route.valid) {
       const path = new RoutedCurve(points)
@@ -180,9 +187,11 @@ export function populateAssemblyRoutes(group, scene, { selection, showWires } = 
     mesh.userData.selection = { kind: 'tube', id: route.edge.id }
     group.add(mesh)
   }
-  if (showWires) for (const wire of scene.wires) {
+  if (showWires) for (const wire of wireDisplayPaths(scene.wires, routes.map(route => ({
+    points: visibleTubePoints(route), radius: route.valid ? route.profile.outerDiameter / 2 : 0,
+  })))) {
     const active = selection?.kind === 'wire' && selection.id === wire.edge.id
-    const line = lines(wire.points, {
+    const line = lines(wire.displayPoints, {
       color: active ? '#0073d4' : '#c48321', dashSize: 3, gapSize: 4, transparent: !active, opacity: active ? 1 : 0.78,
     })
     line.userData.selection = { kind: 'wire', id: wire.edge.id }

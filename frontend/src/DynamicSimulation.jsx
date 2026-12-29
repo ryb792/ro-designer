@@ -4,7 +4,8 @@ import {
   EVENT_LABELS, eventStateText, FLOW_COLUMNS, newDynamicEvent, PHASE_LABELS, STATUS_LABELS, TOTAL_COLUMNS,
   QUALITY_NUMERIC_SETTINGS, QUALITY_TOTAL_COLUMNS, qualityFlushTarget, qualityScenario,
 } from './dynamicSimulation.js'
-import { CONTROL_OUTPUT_LABELS, controlRuleEntries } from './electricalControl.js'
+import { CONTROL_OUTPUT_LABELS, ELECTRICAL_FIELDS, RELAY_CONTACT_TEXT, controlRuleEntries,
+  electricalColumns, electricalFieldValue } from './electricalControl.js'
 import './dynamicSimulation.css'
 
 const format = (value, digits = 3) => value == null ? '—' : Number(value.toFixed(digits)).toLocaleString('zh-CN')
@@ -150,7 +151,7 @@ function TimeChart({ label, samples, duration, series, timeIndex, unit }) {
 function controlSeries(samples, labels) {
   const groups = [
     ['pumps', '泵', ['停止', '运行'], '#3559a6'], ['valves', '阀门', ['关闭', '开启'], '#0d795a'],
-    ['switches', '触点', ['断开', '闭合'], '#8053a5'], ['relay_closed', '继电器', ['断开', '闭合'], '#a65b24'],
+    ['switches', '触点', ['断开', '闭合'], '#8053a5'], ['relay_closed', '继电器 NO', ['断开', '闭合'], '#a65b24'],
   ]
   const series = groups.flatMap(([field, type, states, color]) => [...new Set(samples.flatMap(row => Object.keys(row[field] || {})))].map(id => ({
     key: `${field}-${id}`, label: `${type} · ${labels.get(id) || id}`, color, states, step: true,
@@ -169,7 +170,48 @@ function controlSeries(samples, labels) {
       due: sample => getState(sample)?.due_s, nextEnergized: sample => getState(sample)?.next_energized,
     })
   }
-  return [...series, ...rules.values()]
+  const electrical = electricalColumns(samples)
+    .filter(({ id, key, states }) => states && !rules.has(JSON.stringify([id, key])))
+    .map(({ id, key, label, states }) => ({
+      key: JSON.stringify(['electrical', id, key]), label: `${label} · ${labels.get(id) || id}`,
+      color: '#256d85', states, step: true,
+      value: row => asStep(electricalFieldValue(row.electrical_status?.[id], key)),
+    }))
+  return [...series, ...rules.values(), ...electrical]
+}
+
+function ElectricalSnapshot({ sample, labels, onLocate }) {
+  const devices = Object.entries(sample?.electrical_status || {})
+  if (!devices.length) return null
+  const labelFor = id => (labels.get(id) || id).replace(` · ${id}`, '')
+  const capacity = sample.electrical_capacity
+  const overloaded = capacity?.limit_a != null && capacity.draw_a > capacity.limit_a
+  return <details className="dynamic-details dynamic-electrical" open>
+    <summary>当前时刻电路状态 · {devices.length} 个元件</summary>
+    {capacity && <p className={overloaded ? 'dynamic-note' : 'dynamic-context'}>
+      已通电泵阀合计 {format(capacity.draw_a)} A{capacity.limit_a != null && ` · 电源额定 ${format(capacity.limit_a)} A`}
+      {overloaded && ' · 超出额定值'}
+    </p>}
+    <div className="dynamic-electrical-grid">{devices.map(([id, device]) => {
+      const signals = ELECTRICAL_FIELDS.flatMap(({ key, label, states }) => {
+        const value = electricalFieldValue(device, key)
+        const text = typeof value === 'boolean' ? states?.[Number(value)] : RELAY_CONTACT_TEXT[value]
+        return text ? [{ key, label, text, active: value === true }] : []
+      })
+      if (typeof device.circuit_controlled === 'boolean') {
+        signals.unshift({ key: 'driver', label: '驱动', text: device.circuit_controlled ? '电路' : '手动参数' })
+      }
+      const running = sample.pumps?.[id], opened = sample.valves?.[id]
+      if (typeof running === 'boolean') signals.push({ key: 'pump', label: '水泵', text: running ? '运行' : '停止', active: running })
+      if (typeof opened === 'boolean') signals.push({ key: 'valve', label: '阀位', text: opened ? '开启' : '关闭', active: opened })
+      return <section key={id} className="dynamic-electrical-card">
+        <button type="button" onClick={() => onLocate?.(id)} title={labels.get(id) || id}>{labelFor(id)}</button>
+        <dl>{signals.map(({ key, label, text, active }) => <div key={key}>
+          <dt>{label}</dt><dd className={active ? 'dynamic-electrical-on' : undefined}>{text}</dd>
+        </div>)}</dl>
+      </section>
+    })}</div>
+  </details>
 }
 
 function nearestSample(samples, seconds) {
@@ -233,6 +275,7 @@ function Timeline({ samples, events, labels, onLocate }) {
         aria-valuetext={`${timeLabel(current?.time_s)} · ${phaseText(current?.phase)}`}
         onChange={event => setTimeIndex(Number(event.target.value))} />
     </div>
+    <ElectricalSnapshot sample={current} labels={labels} onLocate={onLocate} />
     {events.length > 0 && <div className="dynamic-event-picker">
       <label className="dynamic-field"><span>事件详情</span>
         <select value={eventIndex} onChange={event => {
@@ -445,6 +488,8 @@ export default function DynamicSimulation({ graph, lib, mode, onRun, onCancel, b
           <button type="button" disabled={!targets.manualFlush && !targets.control}
             onClick={() => setConfig(dynamicPreset('flush', targets))}>定时纯水冲洗</button>
         </div>
+        {targets.wiredPureFlush && !targets.manualFlush && !targets.control &&
+          <p className="dynamic-context">纯水冲洗阀已接线，运行时按现有电路和继电器模式动作。</p>}
         <div className="dynamic-fields">
           <label className="dynamic-field"><span>初始条件</span>
             <select value={config.initialKind} onChange={event => setConfig({ ...config, initialKind: event.target.value,

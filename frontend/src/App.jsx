@@ -119,7 +119,10 @@ export default function App() {
   const [view, setView] = useState(null)
   const [snap, setSnap] = useState(true)
   const [showFlow, setShowFlow] = useState(true)
-  const [showWires, setShowWires] = useState(false)
+  const [lineVisibility, setLineVisibility] = useState({
+    '2d': { water: true, electrical: true }, '3d': { water: true, electrical: false },
+  })
+  const { water: showWater, electrical: showWires } = lineVisibility[layout]
   const [tab, setTab] = useState('params')
   const [busy, setBusy] = useState(false)
   const [simulationMode, setSimulationMode] = useState('steady')
@@ -293,10 +296,23 @@ export default function App() {
 
   function select(value) {
     setSelection(value)
-    if (value?.kind === 'wire') setShowWires(true)
+    if (value?.kind === 'wire' && !showWires) setLineLayer('electrical', true)
+    if (value?.kind === 'tube' && !showWater) setLineLayer('water', true)
     setWorkPoint(null)
     if (value) setTab('params')
     if (!value && firstPort) setFirstPort(null)
+  }
+
+  function setLineLayer(key, visible) {
+    setLineVisibility(previous => ({ ...previous, [layout]: { ...previous[layout], [key]: visible } }))
+    if (visible) return
+    const electrical = key === 'electrical'
+    if (selection?.kind === (electrical ? 'wire' : 'tube')) select(null)
+    if (mode === 'connect' && firstPort?.medium === (electrical ? 'electric' : 'water')) setFirstPort(null)
+    if (layout === '2d' && edges.some(edge => edge.selected && Boolean(edge.data?.elec) === electrical)) {
+      commit(before => ({ ...before, edges: before.edges.map(edge => edge.selected && Boolean(edge.data?.elec) === electrical
+        ? { ...edge, selected: false } : edge) }), false, false)
+    }
   }
 
   function changeMode(value) {
@@ -687,7 +703,7 @@ export default function App() {
       const simulation_runs = simulationRuns.filter(run => runIds.includes(run.id))
       const assembly_views = needsViews(files, sections)
         ? await captureAssemblyViews({ scene, cabinet: assembly.cabinet, views,
-          currentCamera: cameraViewRef.current, showFlow, showWires })
+          currentCamera: cameraViewRef.current, showFlow, showWires: lineVisibility['3d'].electrical })
         : []
       const { cut, report: assembly_cut, csv: cut_csv } = cutExport(nodes, scene)
       const materials = partsList(nodes, lib, cut.groups)
@@ -879,10 +895,6 @@ export default function App() {
               {nodes.length > 5 && <button type="button" className={schematicMap ? 'active' : ''}
                 aria-pressed={schematicMap} onClick={() => setSchematicMap(show => !show)}>缩略图</button>}
             </div>
-            <div aria-label="线路图例">
-              <span className="schematic-key"><i aria-hidden="true" />水路</span>
-              <span className="schematic-key electrical"><i aria-hidden="true" />电路</span>
-            </div>
           </>}
           {layout === '3d' && <>
             <div className="cad-tools" aria-label="装配工具">
@@ -891,9 +903,19 @@ export default function App() {
                 onClick={() => changeMode(name)}>{label}</button>)}
             </div>
             <label className="cad-option"><input type="checkbox" checked={snap} onChange={event => setSnap(event.target.checked)} />吸附 5 mm</label>
-            <label className="cad-option"><input type="checkbox" checked={showFlow} onChange={event => setShowFlow(event.target.checked)} />流向</label>
-            <label className="cad-option"><input type="checkbox" checked={showWires} onChange={event => setShowWires(event.target.checked)} />电路</label>
+            <label className="cad-option"><input type="checkbox" checked={showFlow} disabled={!showWater}
+              onChange={event => setShowFlow(event.target.checked)} />流向</label>
           </>}
+          <div className="cad-line-layers" role="group" aria-label="线路显示">
+            <label className="cad-option schematic-key" title="显示水路图层">
+              <input type="checkbox" checked={showWater} onChange={event => setLineLayer('water', event.target.checked)} />
+              <i aria-hidden="true" />水路
+            </label>
+            <label className="cad-option schematic-key electrical" title="显示电路图层">
+              <input type="checkbox" checked={showWires} onChange={event => setLineLayer('electrical', event.target.checked)} />
+              <i aria-hidden="true" />电路
+            </label>
+          </div>
         </div>
         {layout === '2d' ? <>
           <ScenarioBar nodes={nodes} setNodes={setNodes} onRun={runSim} busy={busy || dynamicBusy} />
@@ -903,13 +925,15 @@ export default function App() {
                 nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
                 onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)} terminalCounts={terminalCounts}
                 cancelCount={schematicCancelCount} arrangeCount={schematicArrangeCount} showMap={schematicMap}
+                showWater={showWater} showElectrical={showWires}
                 result={result} showResult {...flow} />
               </ReactFlowProvider></div>
             }</WaterPlayback>
         </> : <AssemblyViewport
           scene={scene} cabinet={assembly.cabinet} selection={selection} mode={mode} firstPort={firstPort}
           cameraViewRef={cameraViewRef}
-          snap={snap} showWires={showWires} showFlow={showFlow} workPoint={workPoint} view={view} onView={preset => setView({ preset })}
+          snap={snap} showWater={showWater} showWires={showWires} showFlow={showFlow && showWater}
+          workPoint={workPoint} view={view} onView={preset => setView({ preset })}
           onSelect={select} onPort={onPort} onAdd={(type, point) => addComponent(type, point)}
           onTransform={(id, position, rotation) => changePlacement(id, { position: position.map(decimal), rotation: rotation.map(decimal) })}
           onWaypointMove={(index, position) => {

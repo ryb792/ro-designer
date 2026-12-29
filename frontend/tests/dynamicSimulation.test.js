@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { defaultDynamicConfig, dynamicCsv, dynamicPreset, dynamicRequest, dynamicTargets, qualityScenario } from '../src/dynamicSimulation.js'
+import {
+  defaultDynamicConfig, dynamicCsv, dynamicPreset, dynamicRequest, dynamicTargets, qualityFlushTarget, qualityScenario,
+} from '../src/dynamicSimulation.js'
 
 const lib = JSON.parse(readFileSync(new URL('../../backend/data/components.json', import.meta.url), 'utf-8'))
 const node = (id, component_id, params = {}) => ({ id, component_id, params })
@@ -54,6 +56,17 @@ test('pure flush presets follow the actual timer or controller connection', () =
   assert.equal(dynamicRequest(current, targets).initial_state.contacts.hp, null)
 })
 
+test('relay-wired valves remain under electrical control in quality comparisons', () => {
+  const wired = { nodes: [...graph.nodes, node('timer', 'yyc_2s'), node('bypass', 'flush_kit')],
+    edges: ['valve', 'bypass'].map(id => ({ from_node: 'timer', from_port: 'no', to_node: id, to_port: 'e_plus' })) }
+  const targets = dynamicTargets(wired, lib)
+  assert.equal(targets.wiredPureFlush, true)
+  assert.equal(qualityFlushTarget(targets), null)
+  const config = defaultDynamicConfig(targets)
+  assert.equal(qualityScenario('preflush', config, targets), config)
+  assert(qualityScenario('draw', config, targets).events.every(row => row.component_id === 'tap'))
+})
+
 test('dynamic exports preserve sample times, discontinuities, unknowns and signed flow', () => {
   const sample = { time_s: 23.123456789, tank_volume_l: 0.5, tank_pressure_bar: 0.7, tank_tds_ppm: null,
     tank_salt_mg: null, flows_lmin: { tank: -0.5 }, pumps: { pump: true }, switches: { hp: { contact: true } } }
@@ -99,4 +112,18 @@ test('water quality exports keep a zero concentration distinct from an unknown r
   assert.match(series, /"取水 TDS \(ppm\)","膜纯水侧 TDS \(ppm\)"/)
   assert.match(series.trimEnd().split('\r\n')[1], /"","0","","","0","",""$/)
   assert.match(dynamicCsv(result, 'summary'), /"首杯平均 TDS","0","ppm"/)
+})
+
+test('circuit exports distinguish DC supply, board outputs, input signal and actual relay contact', () => {
+  const result = { samples: [
+    { time_s: 0, electrical_status: { board: { powered: true, outputs: { o_pump: false } },
+      timer: { powered: true, signal: false, contact: 'nc' } } },
+    { time_s: 1, electrical_status: { board: { powered: true, outputs: { o_pump: true } },
+      timer: { powered: true, signal: true, contact: 'no' } } },
+  ], events: [{ time_s: 1, kind: 'electrical_signal_change', component_id: 'timer', before: false, after: true }] }
+  const [head, released, energized] = dynamicCsv(result, 'timeseries').split('\r\n')
+  assert.match(head, /"board 供电 \(1=通电\)","board 泵输出 \(1=开启\)","timer 供电 \(1=通电\)","timer IN 信号 \(1=有效\)","timer 触点"$/)
+  assert.match(released, /"1","0","1","0","COM → NC"$/)
+  assert.match(energized, /"1","1","1","1","COM → NO"$/)
+  assert.match(dynamicCsv(result, 'events'), /"输入信号切换","timer"/)
 })
