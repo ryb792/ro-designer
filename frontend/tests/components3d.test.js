@@ -32,6 +32,27 @@ test('every catalogue component has a finite 3D model and corresponding physical
   }
 })
 
+test('enclosed YYC-2S keeps its published envelope and recessed terminal order', () => {
+  const type = 'yyc_2s'
+  const spec = getComponentSpec(type)
+  const [width, height, depth] = spec.size
+  assert.deepEqual(spec.size, [70, 28.6, 45])
+  const envelope = new Box3().setFromObject(makeComponentModel(type, spec))
+  envelope.getSize(new Vector3()).toArray().forEach((extent, axis) => {
+    assert.ok(Math.abs(extent - [width, height, depth][axis]) < 1e-4)
+  })
+  for (const [side, ports] of [[-1, ['dc_plus', 'dc_minus', 'i_plus', 'i_minus']], [1, ['nc', 'com', 'no']]]) {
+    let previousDepth = -Infinity
+    for (const id of ports) {
+      const port = spec.ports[id]
+      assert.equal(port.position[0], side * width / 2)
+      assert.deepEqual(port.normal, [side, 0, 0])
+      assert.ok(port.position[2] > previousDepth, id)
+      previousDepth = port.position[2]
+    }
+  }
+})
+
 function frontSurface(model, x, y, distance) {
   model.updateMatrixWorld(true)
   const ray = new Raycaster(new Vector3(x, y, distance), new Vector3(0, 0, -1))

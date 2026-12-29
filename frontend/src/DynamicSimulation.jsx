@@ -70,7 +70,8 @@ function EventEditor({ events, targets, duration, setEvents }) {
             {(field.options || []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>}
-        {target?.wired && <p className="dynamic-context">该阀已接线，实际开关由电路或电脑板动作决定。</p>}
+        {target?.wired && ['flush_kit', 'flush_valve_2way'].includes(target.kind) &&
+          <p className="dynamic-context">该阀已接线，实际开关由电路或电脑板动作决定。</p>}
       </div>
     })}
     <button type="button" disabled={!targets.length} onClick={() => setEvents([...events, newDynamicEvent(targets[0])])}>
@@ -164,7 +165,8 @@ function controlSeries(samples, labels) {
     rules.set(key, {
       key, label: `${CONTROL_OUTPUT_LABELS[output] || output} · ${labels.get(id) || id}`,
       color: '#87501d', states: ['未动作', '已动作'], step: true,
-      value: sample => asStep(getState(sample)?.energized), due: sample => getState(sample)?.due_s,
+      value: sample => asStep(getState(sample)?.energized),
+      due: sample => getState(sample)?.due_s, nextEnergized: sample => getState(sample)?.next_energized,
     })
   }
   return [...series, ...rules.values()]
@@ -190,6 +192,7 @@ function Timeline({ samples, events, labels, onLocate }) {
   const controls = useMemo(() => controlSeries(samples, labels), [samples, labels])
   const activeControl = controls.find(item => item.key === control) || controls[0]
   const deadline = current && activeControl?.due?.(current)
+  const nextAction = current && activeControl?.nextEnergized?.(current) === false ? '释放' : '动作'
   const flushes = [...new Set(samples.flatMap(row => Object.keys(row.flush_source_tds_ppm || {})))].map(id => ({
     label: `冲洗源 · ${labels.get(id) || id}`, color: '#89681d', value: row => row.flush_source_tds_ppm?.[id],
   }))
@@ -257,7 +260,7 @@ function Timeline({ samples, events, labels, onLocate }) {
         {controls.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
       </select>
     </label>}
-    {Number.isFinite(deadline) && <p className="dynamic-context">延时中，预计于 {timeLabel(deadline)} 动作。</p>}
+    {Number.isFinite(deadline) && <p className="dynamic-context">计时中，预计于 {timeLabel(deadline)} {nextAction}。</p>}
     {charts.map(chart => <TimeChart key={chart.label} {...chart} samples={samples} duration={duration} timeIndex={timeIndex} />)}
     {activeControl && <TimeChart label="运行状态" samples={samples} duration={duration} timeIndex={timeIndex} unit="step"
       series={[activeControl]} />}

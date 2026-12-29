@@ -1718,6 +1718,12 @@
           "min": 0.5,
           "max": 10.0,
           "desc": "按泵选：75G≈1.5A、400G≈3A、600G≈5A"
+        },
+        {
+          "key": "enabled",
+          "label": "仿真供电",
+          "default": true,
+          "options": [{ "value": true, "label": "开启" }, { "value": false, "label": "关闭" }]
         }
       ],
       "bom": {
@@ -1808,6 +1814,26 @@
       ],
       "params": [],
       "bom": { "item": "可编程继电器（待选型）", "qty_mode": "per_unit", "unit_price": null, "source": "通用参考模型" }
+    },
+    {
+      "id": "yyc_2s",
+      "name": "YYC-2S 24V 时间继电器（带外壳）",
+      "category": "electric",
+      "model": "electrical",
+      "hydro": false,
+      "icon": "relay",
+      "desc": "外形宽 70 × 深 45 × 高 28.6 mm，24V 直流供电。左侧为 DC+/DC− 电源端和 IN+/IN− 信号端，右侧为 NC/COM/NO 转换触点。外形和端子依据用户提供的商品图。",
+      "ports": [
+        { "id": "dc_plus", "label": "DC+", "side": "left", "elec": true, "dir": "in" },
+        { "id": "dc_minus", "label": "DC−", "side": "left", "elec": true, "dir": "out" },
+        { "id": "i_plus", "label": "IN+", "side": "left", "elec": true, "dir": "in" },
+        { "id": "i_minus", "label": "IN−", "side": "left", "elec": true, "dir": "out" },
+        { "id": "nc", "label": "NC", "side": "right", "elec": true, "dir": "any" },
+        { "id": "com", "label": "COM", "side": "right", "elec": true, "dir": "any" },
+        { "id": "no", "label": "NO", "side": "right", "elec": true, "dir": "any" }
+      ],
+      "params": [],
+      "bom": { "item": "粤豫 YYC-2S（DC 24V 带外壳）", "qty_mode": "per_unit", "unit_price": null, "source": "用户提供的 YYC-2S 商品图（带外壳版本）" }
     },
     {
       "id": "terminal_block",

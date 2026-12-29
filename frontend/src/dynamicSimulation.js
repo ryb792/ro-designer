@@ -47,6 +47,7 @@ export const QUALITY_NUMERIC_SETTINGS = [
 export const EVENT_LABELS = {
   external_change: '工况切换', contact_change: '触点切换', pump_start: '泵启动', pump_stop: '泵停止',
   valve_change: '阀门切换', tank_empty: '排空', tank_charging: '开始储水', rated_pressure: '桶压力或储量达到上限',
+  relay_change: '继电器触点切换', control_output_change: '电脑板输出切换',
 }
 
 const EVENT_FIELDS = {
@@ -55,6 +56,7 @@ const EVENT_FIELDS = {
   flush_valve_2way: [['open', '冲洗阀相位', 'boolean']],
   flush_kit: [['open_pct', '冲洗阀开度 (%)', 'number', 0, 100]],
   controller: [['action', '电脑板动作', 'option']],
+  power: [['enabled', '仿真供电', 'boolean']],
 }
 
 export const STATUS_LABELS = { completed: '已完成', stopped: '提前停止', cancelled: '已取消' }

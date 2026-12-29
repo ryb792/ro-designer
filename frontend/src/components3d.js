@@ -180,6 +180,38 @@ function plate(model) {
   }
 }
 
+function timerRelay(model, spec) {
+  const { width: w, height: h, depth: d, boxFraction, round } = model
+  boxFraction('pale', [0.91, 0.96, 0.96], [0, 0.48, 0])
+  boxFraction('white', [1, 0.20, 1], [0, 0.87, 0])
+  boxFraction('white', [0.967, 0.185, 0.969], [0, 0.0925, 0])
+  for (const side of [-1, 1]) {
+    for (const end of [-1, 1]) {
+      boxFraction('pale', [0.09, 0.615, 0.092], [side * 0.455, 0.47, end * 0.434])
+    }
+    boxFraction('dark', [0.025, 0.47, 0.77], [side * 0.454, 0.50, 0])
+  }
+  for (const port of Object.values(spec.ports)) {
+    const [x, y, z] = port.position
+    const side = port.normal[0]
+    boxFraction('blue', [0.031, 0.28, 0.15], [side * 0.476, y / h, z / d])
+    round('brass', Math.min(h * 0.078, d * 0.048), [x - side * w * 0.024, y, z], [x - side * w * 0.007, y, z], 8)
+  }
+
+  boxFraction('void', [0.48, 0.023, 0.39], [0, 0.981, -0.23])
+  for (const centre of [-0.158, -0.052, 0.054, 0.16]) {
+    for (const z of [-0.36, -0.23, -0.10]) {
+      boxFraction('steel', [0.06, 0.003, 0.012], [centre, 0.995, z])
+    }
+    for (const x of [-0.034, 0.034]) for (const z of [-0.295, -0.165]) {
+      boxFraction('steel', [0.009, 0.003, 0.097], [centre + x, 0.995, z])
+    }
+  }
+  for (const x of [-0.28, -0.093, 0.093, 0.28]) {
+    round('black', d * 0.044, [w * x, h * 0.97, d * 0.26], [w * x, h, d * 0.26], 12)
+  }
+}
+
 function electrical(model, type) {
   const { width: w, height: h, depth: d, boxFraction, round } = model
   if (type === 'controller') {
@@ -403,6 +435,7 @@ function buildBody(type, model, spec) {
     case 'gauge':
     case 'tds_probe': return gauge(model, type)
     case 'bracket': return plate(model)
+    case 'yyc_2s': return timerRelay(model, spec)
     case 'controller':
     case 'power':
     case 'programmable_relay':
@@ -436,7 +469,7 @@ export function makeComponentModel(type, spec = getComponentSpec(type)) {
   buildBody(type, model, spec)
   for (const [id, port] of Object.entries(spec.ports)) {
     if (port.medium === 'water') waterFitting(model, port)
-    else if (port.medium === 'electric') electricTerminal(model, id, port)
+    else if (port.fitting === 'terminal') electricTerminal(model, id, port)
   }
   model.fillMeshes()
   return group

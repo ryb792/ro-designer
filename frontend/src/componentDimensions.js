@@ -13,6 +13,7 @@ export const TUBE_OD_3_8 = 9.525
 const water = (point, normal, outerDiameter = TUBE_OD_1_4, fitting = 'push-fit', nominal = null) =>
   ({ point, normal, medium: 'water', outerDiameter, fitting, nominal })
 const electric = (point, normal) => ({ point, normal, medium: 'electric', fitting: 'terminal' })
+const recessedTerminal = (point, normal) => ({ ...electric(point, normal), fitting: 'recessed-terminal' })
 const pair = (height = 0.5, depth = 0, od = TUBE_OD_1_4) => ({
   in: water([-0.5, height, depth], LEFT, od),
   out: water([0.5, height, depth], RIGHT, od),
@@ -108,6 +109,15 @@ const catalog = {
     com: electric([0.5, 0.47, -0.22], RIGHT),
     no: electric([0.5, 0.47, 0.22], RIGHT),
   } },
+  yyc_2s: { size: [70, 28.6, 45], ports: {
+    dc_plus: recessedTerminal([-0.5, 0.52, -0.29], LEFT),
+    dc_minus: recessedTerminal([-0.5, 0.52, -0.097], LEFT),
+    i_plus: recessedTerminal([-0.5, 0.52, 0.097], LEFT),
+    i_minus: recessedTerminal([-0.5, 0.52, 0.29], LEFT),
+    nc: recessedTerminal([0.5, 0.52, -0.26], RIGHT),
+    com: recessedTerminal([0.5, 0.52, 0], RIGHT),
+    no: recessedTerminal([0.5, 0.52, 0.26], RIGHT),
+  }, reference: { label: '用户提供的 YYC-2S DC 24V 带外壳版商品图' } },
   terminal_block: { size: [38, 21, 40], ports: {
     a1: electric([-0.5, 0.44, -0.3], LEFT),
     a2: electric([-0.5, 0.44, 0], LEFT),
@@ -174,7 +184,7 @@ function getPort(port, size, overrides = {}) {
   const { point, normal, medium, fitting, nominal } = port
   const isPushFit = fitting === 'push-fit'
   const outerDiameter = port.outerDiameter ? positive(overrides.outerDiameter, port.outerDiameter) : null
-  const mouthExtension = isPushFit ? 6 : fitting === 'thread' ? 5 : medium === 'electric' ? 3 : 0
+  const mouthExtension = isPushFit ? 6 : fitting === 'thread' ? 5 : fitting === 'terminal' ? 3 : 0
   const insertionDepth = isPushFit ? positive(overrides.insertionDepth, outerDiameter > 8 ? 16 : 14, 0) : 0
   // External straight approach is a configurable layout allowance, independent
   // of the portion inserted into the manufacturer's connector.

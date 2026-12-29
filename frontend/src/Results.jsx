@@ -261,8 +261,8 @@ function ControlPanel({ control, graph, lib }) {
         <table className="tbl">
           <thead><tr><th>元件 / 输出</th><th>动作</th><th>延时</th></tr></thead>
           <tbody>{outputs.map(({ id, output, state }) => <tr key={JSON.stringify([id, output])}>
-            <td>{componentLabel(id)}<br />{CONTROL_OUTPUT_LABELS[output] || output}</td>
-            <td>{state.energized ? '已动作' : '未动作'}</td>
+            <td>{componentLabel(id)}<br />{state.mode || CONTROL_OUTPUT_LABELS[output] || output}</td>
+            <td>{state.mode ? state.energized ? 'COM ↔ NO' : 'COM ↔ NC' : state.energized ? '已动作' : '未动作'}</td>
             <td>{state.delay_s} s</td>
           </tr>)}</tbody>
         </table>

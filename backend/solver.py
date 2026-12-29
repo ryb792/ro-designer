@@ -1030,7 +1030,12 @@ def _build_control_result(mode, elec, net, p, graph, lib, hp=None, lp=None,
         else:
             out["actions"].append("泵断电：泵供电回路不导通（检查电脑板动作模式/继电器触点/接线）")
     for rid, on in elec["relay_closed"].items():
-        out["actions"].append(f"继电器 {rid}：触点{'闭合' if on else '断开'}")
+        state = elec["rule_states"].get(rid, {}).get("contact", {})
+        if state.get("mode"):
+            terminal = 'NO' if on else 'NC'
+            out["actions"].append(f"YYC-2S {rid}（{state['mode']}）：COM↔{terminal} 导通")
+        else:
+            out["actions"].append(f"继电器 {rid}：常开触点{'闭合' if on else '断开'}")
     for cid, st in (elec["controller"] if elec else {}).items():
         action = st["action"]
         act = {"make_water": "制水", "flushing": "冲洗", "pure_flush": "纯水冲洗", "standby": "待机"}.get(str(action), action)

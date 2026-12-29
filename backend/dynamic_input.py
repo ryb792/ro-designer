@@ -16,6 +16,7 @@ EVENT_PARAMETERS = {
     "flush_valve_2way": {"open"},
     "flush_kit": {"open_pct"},
     "controller": {"action"},
+    "power": {"enabled"},
 }
 MAX_DURATION_S = 24 * 60 * 60
 MAX_SAMPLES = 5000
@@ -229,9 +230,9 @@ def _event_value(parameter, value, component):
         return _number(value, "事件进水压力", 0)
     if parameter == "tds_in":
         return None if value is None else _number(value, "事件进水 TDS", 0)
-    if parameter == "open":
+    if parameter in ("open", "enabled"):
         if not isinstance(value, bool):
-            raise ValueError("冲洗阀事件必须指定开启或关闭")
+            raise ValueError("供电或冲洗阀事件必须指定开启或关闭")
         return value
     actions = next(param["options"] for param in component["params"] if param["key"] == "action")
     if not any(value == action["value"] for action in actions):

@@ -153,6 +153,8 @@ def _series_rows(samples, labels):
     relays = ids("relay_closed")
     controls = sorted({(node, channel) for row in samples for node, rules in mapping(row.get("control_rules")).items()
                        for channel in mapping(rules)})
+    changeovers = {(node, channel) for row in samples for node, rules in mapping(row.get("control_rules")).items()
+                   for channel, state in mapping(rules).items() if mapping(state).get("mode")}
     yield ["时间 (s)", "采样相位", *(label for _, label in TANK_COLUMNS),
            *(f"{label} (L/min)" for _, label in FLOW_COLUMNS),
            *(f"泵 {labels.get(key, key)} (1=运行)" for key in pumps),
@@ -164,7 +166,8 @@ def _series_rows(samples, labels):
            *(label for _, label in quality_columns),
            *(f"继电器 {labels.get(key, key)} (1=闭合)" for key in relays),
            *(f"{labels.get(node, node)} {CONTROL_LABELS.get(channel, channel)} {label}"
-             for node, channel in controls for label in ("触发 (1=是)", "状态 (1=接通)", "延时 (s)", "接通时刻 (s)"))]
+             for node, channel in controls for label in ("触发 (1=是)", "状态 (1=接通)", "延时 (s)",
+                                                       "下一切换时刻 (s)" if (node, channel) in changeovers else "接通时刻 (s)"))]
     for row in samples:
         flows = mapping(row.get("flows_lmin"))
         switch = mapping(row.get("switches"))

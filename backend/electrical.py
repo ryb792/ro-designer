@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from hydraulic_models import number
+from yyc_timer import evaluate_timer
 
 
 LOAD_CURRENT_A = {'pump': 1.5, 'solenoid_inlet': 0.3, 'flush_kit': 0.3, 'flush_valve_2way': 0.3}
@@ -14,7 +15,7 @@ BOARD_MODES = {
 }
 BOARD_OUTPUTS = ('o_pump', 'o_inlet', 'o_flush')
 SWITCH_TYPES = ('high_switch', 'low_switch')
-RELAY_TYPES = ('relay', 'programmable_relay')
+RELAY_TYPES = ('relay', 'programmable_relay', 'yyc_2s')
 TIMER_TOL_S = 1e-7
 MAX_DELAY_S = 86400
 
@@ -108,20 +109,37 @@ def _timed_state(rule, condition, key, time_s, previous, started):
     return {'condition': condition, 'energized': condition and due is None, 'delay_s': rule.delay_s, 'due_s': due}
 
 
-def _active_connections(outputs, relays):
+def _active_connections(outputs, relays, changeovers):
     for nid, group, sid in outputs:
         yield (nid, f'{group}_p'), (sid, 'e_plus')
         yield (nid, f'{group}_m'), (sid, 'e_minus')
     for nid in relays:
         yield (nid, 'com'), (nid, 'no')
+    for nid in changeovers:
+        if nid not in relays:
+            yield (nid, 'com'), (nid, 'nc')
 
 
 def _evaluate(elements, nets, rules, contacts, time_s, previous):
     outputs, relays, states, started = [], [], {}, {}
+    timer_warnings = set()
     for nid, (kind, params) in elements.items():
         if kind == 'relay':
             if nets.source(nid, 'c_plus', 'c_minus') is not None:
                 relays.append(nid)
+            continue
+        if kind == 'yyc_2s':
+            powered = nets.source(nid, 'dc_plus', 'dc_minus') is not None
+            signal = nets.source(nid, 'i_plus', 'i_minus') is not None
+            key = nid, 'yyc_2s'
+            state, memory, warning = evaluate_timer(params, powered, signal, time_s, previous.get(key))
+            states[nid] = {'contact': state}
+            if memory is not None:
+                started[key] = memory
+            if state['energized']:
+                relays.append(nid)
+            if warning:
+                timer_warnings.add(f'YYC-2S {nid}：{warning}')
             continue
         if nid not in rules:
             continue
@@ -140,7 +158,7 @@ def _evaluate(elements, nets, rules, contacts, time_s, previous):
                     outputs.append((nid, output, supply))
                 else:
                     relays.append(nid)
-    return tuple(outputs), tuple(relays), states, started
+    return tuple(outputs), tuple(relays), states, started, timer_warnings
 
 
 def _electrical_connections(elements, edges, ports, switches):
@@ -200,17 +218,20 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
     wires, internal = _electrical_connections(elements, graph.get('edges', []), ports, switches)
     fixed_connections = [*wires, *internal]
     sources = [nid for nid, (kind, _) in elements.items() if kind == 'power']
+    powered_sources = [nid for nid in sources if elements[nid][1].get('enabled', True) is True]
     relay_ids = [nid for nid, (kind, _) in elements.items() if kind in RELAY_TYPES]
+    changeovers = [nid for nid in relay_ids if elements[nid][0] == 'yyc_2s']
     warnings, shorted = set(), set()
     rules = _rules(elements, warnings)
     previous = timer_started or {}
     outputs, relays = (), ()
     seen = set()
     for _ in range(sum(map(len, rules.values())) + len(relay_ids) + 2):
-        nets = Nets([*fixed_connections, *_active_connections(outputs, relays)], sources)
+        nets = Nets([*fixed_connections, *_active_connections(outputs, relays, changeovers)], powered_sources)
         shorted.update(nets.shorted)
         observed_contacts = {**switches, **dict.fromkeys(relays, True)}
-        next_outputs, next_relays, states, started = _evaluate(elements, nets, rules, observed_contacts, time_s, previous)
+        next_outputs, next_relays, states, started, timer_warnings = _evaluate(
+            elements, nets, rules, observed_contacts, time_s, previous)
         if (next_outputs, next_relays) == (outputs, relays):
             break
         if (next_outputs, next_relays) in seen:
@@ -221,11 +242,13 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
         # Loop budget was reached without convergence.
         next_outputs, next_relays = None, None
     if (next_outputs, next_relays) != (outputs, relays):
-        warnings.add('电路控制回路没有稳定状态，控制输出及继电器触点已关闭。请检查自锁与反馈接线')
+        warnings.add('电路控制回路没有稳定状态，输出关闭、继电器恢复释放状态。请检查自锁与反馈接线')
         outputs, relays, started = (), (), {}
-        nets = Nets(fixed_connections, sources)
-        states = {nid: {name: {'condition': False, 'energized': False, 'delay_s': rule.delay_s, 'due_s': None}
-                        for name, rule in channels.items()} for nid, channels in rules.items()}
+        nets = Nets([*fixed_connections, *_active_connections(outputs, relays, changeovers)], powered_sources)
+        states = {nid: {name: {**state, 'condition': False, 'energized': False, 'due_s': None, 'next_energized': None}
+                        for name, state in channels.items()} for nid, channels in states.items()}
+    else:
+        warnings.update(timer_warnings)
     warnings.update(f'电源 {nid} 的正负端在同一电气节点（短接），该电源不参与驱动' for nid in shorted)
     connected = {terminal for wire in wires for terminal in wire}
     loads, load_state = _load_results(elements, connected, nets, {kind: value['name'] for kind, value in definitions.items()})
@@ -234,7 +257,7 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
                         'outputs_on': [output for owner, output, _ in outputs if owner == nid]}
                   for nid, (kind, params) in elements.items() if kind == 'controller'}
     pending = [state['due_s'] for rules_at in states.values() for state in rules_at.values() if state['due_s'] is not None]
-    capacity = [params.get('max_a', 2.0) for kind, params in elements.values() if kind == 'power']
+    capacity = [elements[nid][1].get('max_a', 2.0) for nid in powered_sources]
     return {'loads': loads, 'load_state': load_state, 'relay_closed': {nid: nid in relays for nid in relay_ids},
             'controller': controller, 'sources': sources, 'rule_states': states, 'warnings': sorted(warnings),
             'timer_started': started, 'next_timer_s': min(pending, default=None),

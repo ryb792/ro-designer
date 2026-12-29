@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { CompIcon } from './icons.jsx'
 import ElectricControlRules from './ElectricControlRules.jsx'
 import TerminalLimits from './TerminalLimits.jsx'
+import YycTimerSettings from './YycTimerSettings.jsx'
 
 function Field({ def, value, onChange }) {
   if (def.options) {
@@ -80,6 +81,7 @@ export function ParameterFields({ compDef, params, onChange, controlContext }) {
       onChange={value => onChange(def.key, value)} />)}
     <ElectricControlRules key={controlContext?.nodeId} componentId={compDef.id} rules={params.control_rules}
       context={controlContext} onChange={rules => onChange('control_rules', rules)} />
+    {compDef.id === 'yyc_2s' && <YycTimerSettings key={`yyc-${controlContext?.nodeId}`} params={params} onChange={onChange} />}
     <TerminalLimits compDef={compDef} params={params} onChange={onChange} usage={controlContext?.terminalUsage} />
   </>
 }

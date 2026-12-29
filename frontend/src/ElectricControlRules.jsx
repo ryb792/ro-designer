@@ -3,7 +3,7 @@ import { CONTROL_OUTPUT_LABELS } from './electricalControl.js'
 import './electricControlRules.css'
 
 const controllerOutputs = ['o_pump', 'o_inlet', 'o_flush']
-const contactTypes = new Set(['high_switch', 'low_switch', 'relay', 'programmable_relay'])
+const contactTypes = new Set(['high_switch', 'low_switch', 'relay', 'programmable_relay', 'yyc_2s'])
 const maxDelay = 86400
 
 function triggerContacts({ nodes = [], placements = {}, nodeId } = {}) {

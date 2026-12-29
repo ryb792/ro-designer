@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass
 
-from dynamic_input import prepare
+from dynamic_input import MAX_EVENTS, prepare
 from solver import dynamic_hydraulics, edge_flows
 from tank_physics import TankRate, TankState, advance_tank, tank_rate
 from water_quality import Frame, QualityTransport, STEP_S, Transfer
@@ -87,6 +87,7 @@ class Simulation:
         self.max_residual = 0.0
         self.quality = None
         self.electrical_timers = {}
+        self.timer_events = 0
 
     def _check_cancel(self):
         if self.cancel and self.cancel():
@@ -364,6 +365,9 @@ class Simulation:
     def _settle_due_timer(self):
         deadline = self.snapshot['electrical']['next_timer_s']
         if deadline is not None and deadline <= self.time + TIME_TOL:
+            if self.timer_events >= MAX_EVENTS:
+                raise StopSimulation('timer_event_limit', f'定时切换已达 {MAX_EVENTS} 次，请缩短仿真时长或加长循环周期')
+            self.timer_events += 1
             self._sample('before')
             self._settle()
             self._sample('after')
@@ -425,7 +429,8 @@ class Simulation:
             params = self.nodes[cid]["params"]
             old = params.get(key)
             params[key] = value
-            self._event("external_change", cid, f"按计划更改 {key}", old, value)
+            reason = '按计划切换电源' if key == 'enabled' else f'按计划更改 {key}'
+            self._event("external_change", cid, reason, old, value)
         self._settle()
         self._sample("after")
 
