@@ -1,6 +1,7 @@
 import io
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from reportlab.pdfbase import pdfmetrics
@@ -9,7 +10,9 @@ from reportlab.platypus import SimpleDocTemplate, Table
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from report_diagrams import build_schematic  # noqa: E402
+from report_diagrams import _WaterStrip, _WireStrip, build_schematic  # noqa: E402
+from test_circuit import LIB
+from test_pure_flush import pure_flush_graph
 
 
 FONT = "STSong-Light"
@@ -64,6 +67,35 @@ class ReportDiagramsTests(unittest.TestCase):
         definitions = {"cartridge": {"name": "滤芯", "ports": [{"id": "in", "label": "入口"}]}}
         report = build_schematic(graph, definitions, "water", {"filter": long_name}, FONT, 350)
         self.assertIn(f"C01 {long_name}", " ".join(table_texts(report)))
+
+    def test_water_strips_show_every_branch_and_start_at_feed_even_with_flush_loop(self):
+        graph = pure_flush_graph()
+        graph['nodes'].reverse()
+        definitions = {item['id']: item for item in LIB['components']}
+        report = build_schematic(graph, definitions, 'water', font_name=FONT, available_width=502)
+        strips = [item for item in report if isinstance(item, _WaterStrip)]
+        drawn = [link for strip in strips for link in strip.links]
+        self.assertEqual(drawn[0]['source'], 'n1')
+        self.assertEqual(drawn[0]['target'], 'n2')
+        self.assertTrue(any('续接' in strip.title for strip in strips))
+        self.assertTrue(any(strip.title == 'RO 纯水出口' for strip in strips))
+        self.assertTrue(any(strip.title == '冲洗支路' for strip in strips))
+        self.assertEqual(len(drawn), len(graph['edges']) - 4)
+        self.assertEqual(set(Counter(link['code'] for link in drawn).values()), {1})
+
+    def test_wires_group_only_exact_common_terminal_and_preserve_jumpers(self):
+        electric = [{'id': port, 'label': port, 'elec': True} for port in ('DC+', 'COM', 'NO', 'E+')]
+        catalog = {'relay': {'name': '时间继电器', 'ports': electric}, 'load': {'name': '冲洗阀', 'ports': electric}}
+        graph = {'nodes': [{'id': 'timer', 'component_id': 'relay'},
+                           {'id': 'first', 'component_id': 'load'}, {'id': 'second', 'component_id': 'load'}],
+                 'edges': [connection('timer', 'NO', 'first', 'E+'), connection('timer', 'NO', 'second', 'E+'),
+                           connection('timer', 'DC+', 'timer', 'COM')]}
+        report = build_schematic(graph, catalog, 'electric', font_name=FONT, available_width=502)
+        shared, jumper = [item for item in report if isinstance(item, _WireStrip)]
+        self.assertEqual([wire[side + '_key'] for wire, side, _ in shared.group], ['NO', 'NO'])
+        wire, common, other = jumper.group[0]
+        self.assertEqual((wire[common], wire[other]), ('timer', 'timer'))
+        self.assertEqual((wire[common + '_key'], wire[other + '_key']), ('DC+', 'COM'))
 
 
 if __name__ == "__main__":
