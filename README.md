@@ -2,7 +2,9 @@
 
 在 Windows 上离线设计厨下家用反渗透（RO）净水器。先在三维柜体里摆放元件、检查布管和拆装空间，再仿真制水、取水或冲洗，最后导出可交给装配人员的图纸和清单。
 
-**[下载最新 Windows 版](https://github.com/ryb792/ro-designer/releases/latest)** · [更新日志](CHANGELOG.md) · [所有版本](https://github.com/ryb792/ro-designer/releases)
+**[下载 Windows x64 离线版](https://github.com/ryb792/ro-designer/releases/latest/download/RO-Designer-Windows-x64.zip)** · [最新发布说明](https://github.com/ryb792/ro-designer/releases/latest) · [更新日志](CHANGELOG.md) · [所有版本](https://github.com/ryb792/ro-designer/releases)
+
+**v1.3.0** 支持自动三维排布、水电线路分层、YYC-2S 全部 32 档与动态通电时序，并新增实测校准、元件型号库和动态水质仿真。Windows 离线包由 GitHub Actions 从对应版本的源码构建，Releases 提供 ZIP 和 SHA-256 校验文件。
 
 ![RO Designer 三维工作台，显示柜内五级有桶参考装配、管路和设计资料导出入口](docs/ui-3d.png)
 
