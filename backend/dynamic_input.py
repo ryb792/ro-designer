@@ -334,7 +334,7 @@ def prepare(request, lib):
     max_step = _number(options.get("max_step_s", 5), "积分步长上限（秒）", 0.1, 60)
     default_interval = max(10, math.ceil(duration / (MAX_SAMPLES - 2)))
     interval = _number(options.get("sample_interval_s", default_interval), "采样间隔（秒）", 0.01)
-    if math.ceil(duration / interval) + 1 > MAX_SAMPLES:
+    if math.ceil(Decimal(str(duration)) / Decimal(str(interval))) + 1 > MAX_SAMPLES:
         raise ValueError(f"采样点超过 {MAX_SAMPLES}，请增大采样间隔")
 
     graph = deepcopy(_mapping(request.get("graph"), "动态仿真方案"))

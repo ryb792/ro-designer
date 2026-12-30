@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from decimal import Decimal
 
 from dynamic_input import MAX_EVENTS, prepare
 from solver import dynamic_hydraulics, edge_flows
@@ -59,15 +60,15 @@ def next_contact(sense, previous):
 def _state_summary(snapshot, contacts):
     electrical = snapshot['electrical']
     devices = electrical['electrical_status']
-    active_supplies = [device for device in devices.values() if device['kind'] == 'power' and device['powered']]
-    limit = active_supplies[0]['limit_a'] if len(active_supplies) == 1 else None
+    groups = electrical['supply_capacity']
+    limit = groups[0]['limit_a'] if len(groups) == 1 and len(groups[0]['sources']) == 1 else None
     return {
         "switches": {cid: {**sense, "contact": contacts[cid]}
                      for cid, sense in snapshot["switches"].items()},
         "pumps": snapshot["pumps"], "valves": snapshot["valves"],
         "relay_closed": electrical["relay_closed"], "controller": electrical["controller"],
         "control_rules": electrical["rule_states"], "electrical_status": devices,
-        **({'electrical_capacity': {'draw_a': electrical['total_current_a'], 'limit_a': limit}} if active_supplies else {}),
+        **({'electrical_capacity': {'draw_a': electrical['total_current_a'], 'limit_a': limit, 'groups': groups}} if groups else {}),
     }
 
 
@@ -105,6 +106,9 @@ class Simulation:
     def _sample(self, phase=None):
         if self.snapshot is None:
             return
+        if (phase is None and self.samples and self.samples[-1]["time_s"] == self.time
+                and self.samples[-1]["phase"] == "after"):
+            return  # The event already sampled the state at this time.
         snapshot = self.snapshot
         row = {
             "time_s": self.time, "phase": phase,
@@ -476,7 +480,11 @@ class Simulation:
             if self.model.rated_bar is not None and self.state.volume_l >= self.model.max_volume_l:
                 if self.snapshot["flows_lmin"]["tank"] > FLOW_TOL:
                     raise StopSimulation("tank_pressure_limit", "压力桶已达额定压力且仍在充水", self.tank_id)
-            regular_times = (index * self.sample_interval for index in range(1, math.ceil(self.duration / self.sample_interval)))
+            # External event periods are expanded as decimals, so the regular
+            # samples must use the same clock to share timestamps with events.
+            interval = Decimal(str(self.sample_interval))
+            duration = Decimal(str(self.duration))
+            regular_times = (float(index * interval) for index in range(1, math.ceil(duration / interval)))
             for at in sorted({*regular_times, *pending, self.duration}):
                 self._advance_to(at, scheduled_at_end=at in pending)
                 if at in pending:

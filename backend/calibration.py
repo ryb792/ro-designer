@@ -210,8 +210,10 @@ class Design:
                 predicted[target] = (totals['first_full_s'], '从空桶至停机的动态仿真')
                 continue
             if scenario == 'draw':
-                predicted.update(_draw_predictions(response, pump_id, target))
+                predicted.update(_draw_predictions(response, pump_id, hp_id))
                 if target in predicted:
+                    if 'usable_l' in row and 'usable_l' not in predicted:
+                        warn(f'{row["name"]}：放水时有其他水源或排水支路参与，无法用桶存量差估计可用水量。')
                     continue
             details = response.get('diagnostics', [])
             reason = details[0].get('message', '') if details else '在仿真时限内未识别到对应的泵启停事件。'
@@ -219,18 +221,22 @@ class Design:
         return predicted
 
 
-def _draw_predictions(response, pump_id, target):
+def _draw_predictions(response, pump_id, high_switch_id):
     event = next((entry for entry in response.get('events', ())
                   if entry.get('kind') == 'pump_start' and entry.get('component_id') == pump_id), None)
     if event is None or event['time_s'] <= 0:
         return {}
     end = event['time_s']
-    predictions = {target: (end, '从满桶开龙头至泵重新启动的动态仿真')}
+    contact = next((entry['after']['contact'] for entry in reversed(response.get('events', ()))
+                    if entry.get('kind') == 'contact_change' and entry.get('component_id') == high_switch_id and
+                    entry['time_s'] <= end), None)
+    if contact is not True:
+        return {}
+    predictions = {'draw_time_s': (end, '从满桶开龙头至泵重新启动的动态仿真')}
     samples = [row for row in response.get('samples', ())
                if 0 <= row['time_s'] <= end and not (row['time_s'] == end and row.get('phase') == 'after')]
     if (len(samples) >= 2 and samples[-1]['time_s'] == end and
-            all(abs(row['flows_lmin']['waste']) <= 1e-6 and abs(row['flows_lmin']['membrane']) <= 1e-6
-                for row in samples)):
+            all(abs(row['flows_lmin'][key]) <= 1e-6 for row in samples for key in ('inlet', 'waste', 'membrane'))):
         volume = samples[0]['tank_volume_l'] - samples[-1]['tank_volume_l']
         if volume >= 0:
             predictions['usable_l'] = (volume, '独立放水至泵重新启动的桶存量差')

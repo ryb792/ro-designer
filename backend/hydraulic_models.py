@@ -15,6 +15,27 @@ def number(value):
         return False
 
 
+def validate_water_parameters(params):
+    # These are physical limits. Catalog ranges can be narrower and are
+    # reported separately, so custom or legacy designs can still extrapolate.
+    for field in ('gpd', 'q_work', 'p_test', 'inner_diameter_mm'):
+        value = params.get(field)
+        if value is None and (field not in params or field == 'inner_diameter_mm'):
+            continue
+        if not number(value) or value <= 0:
+            raise ValueError(f'参数 {field} 必须为正数')
+    for field in ('q_rated', 'dp_rated', 'crack_p', 'membrane_dp', 'k_local', 'h0', 'p_work',
+                  'p_set', 'p_max_bar', 'length_m'):
+        if field in params and (not number(params[field]) or params[field] < 0):
+            raise ValueError(f'参数 {field} 必须为非负数')
+    for field, maximum in (('open_pct', 100), ('rejection', 100), ('clog', 1)):
+        if field in params and (not number(params[field]) or not 0 <= params[field] <= maximum):
+            raise ValueError(f'参数 {field} 须在 0–{maximum} 之间')
+    for field in ('on', 'open'):
+        if field in params and (type(params[field]) not in (bool, int) or params[field] not in (0, 1)):
+            raise ValueError(f'参数 {field} 必须为开关状态')
+
+
 @dataclass(frozen=True)
 class PerformanceCurve:
     flows: tuple

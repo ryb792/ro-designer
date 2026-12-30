@@ -3,11 +3,12 @@
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from tank_physics import TankState
-from water_quality import Frame, Link, TANK, transfer
+from water_quality import Frame, Link, QualityTransport, TANK, transfer
 
 
 def line(tds):
@@ -92,6 +93,47 @@ class TransportAnalyticalTests(unittest.TestCase):
                                        3 + wr.volumes["inlet"])
                 self.assertAlmostEqual(sum(s for _, s in wr.cells.values()) + wr.salts["faucet"],
                                        160 + wr.salts["inlet"])
+
+
+class TransportMetricsTests(unittest.TestCase):
+    def run_draw(self, initial_fill, first_cup_l, target_tds=200):
+        net = SimpleNamespace(elems={
+            "tank": SimpleNamespace(comp_id="tank", junc_of_port={"in": 1}),
+            "ro": SimpleNamespace(id="ro", comp_id="ro_mem", junc_of_port={"in": 2, "perm": 3, "conc": 4}),
+        }, transport_paths=())
+        settings = {"initial_fill": initial_fill, "feed_volume_l": 1, "product_volume_l": 1,
+                    "schematic_pipe_volume_l": 0, "initial_feed_tds_ppm": 20, "initial_product_tds_ppm": 100,
+                    "diffusion_lps": 0, "idle_s": 0, "first_cup_l": first_cup_l, "target_tds_ppm": target_tds}
+        tank = TankState(0, 0)
+        model = QualityTransport(settings, "schematic", {"_transport": net}, tank, {})
+        frame = Frame({"fill": Link("source", ("ro", "product"), 60, meter="inlet"),
+                       "faucet": Link(("ro", "product"), "tap", 60, meter="faucet"),
+                       "drain": Link("source", "drain junction", 60, meter="inlet"),
+                       "outlet": Link("drain junction", "waste", 60, meter="waste")}, {"source": 20})
+        result = transfer(model.caps, model.cells, tank, frame, 2)
+        model.commit(result, 0, 2, frame, tank)
+        return model.summary(result.tank)
+
+    def test_first_cup_uses_only_its_water_during_a_long_step(self):
+        summary = self.run_draw("full", 0.1)
+        expected = 20 + 80 * -math.expm1(-0.1) / 0.1
+        self.assertAlmostEqual(summary["first_cup_avg_tds_ppm"], expected, places=5)
+        self.assertAlmostEqual(summary["first_cup_peak_tds_ppm"], 100, delta=0.05)
+        self.assertAlmostEqual(summary["solute_balance_error_mg"], 0, places=8)
+
+    def test_target_drainage_includes_dry_pipe_priming_before_actual_delivery(self):
+        summary = self.run_draw("empty", 0.1)
+        self.assertAlmostEqual(summary["time_to_target_s"], 0, places=6)
+        self.assertAlmostEqual(summary["drain_to_target_l"], 1, places=6)
+        self.assertAlmostEqual(summary["draw_to_target_l"], 0)
+        self.assertAlmostEqual(summary["water_balance_error_l"], 0, places=8)
+
+    def test_stable_target_time_is_located_inside_a_step(self):
+        summary = self.run_draw("full", 0.1, target_tds=60)
+        target_time = math.log(2)
+        self.assertAlmostEqual(summary["time_to_target_s"], target_time, delta=0.001)
+        self.assertAlmostEqual(summary["drain_to_target_l"], target_time, delta=0.001)
+        self.assertAlmostEqual(summary["draw_to_target_l"], target_time, delta=0.001)
 
 
 if __name__ == "__main__":

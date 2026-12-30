@@ -37,6 +37,76 @@ def relay_circuit(programmable=False):
 
 
 class ElectricalControlTests(unittest.TestCase):
+    def test_relay_holding_contact_survives_release_of_start_signal(self):
+        graph = relay_circuit()
+        unwire(graph, 'n16', 'o_pump_m', 'relay1', 'c_minus')
+        wire(graph, 'n17', 'e_minus', 'relay1', 'c_minus')
+        wire(graph, 'relay1', 'no', 'relay1', 'c_plus')
+        events = [event(1, 'n16', 'action', 'standby'), event(2, 'n17', 'enabled', False),
+                  event(3, 'n17', 'enabled', True)]
+        result = simulate(request(graph, 4, pressure_bar=1.9, events=events), LIB)
+        self.assertEqual(result['status'], 'completed', result['diagnostics'])
+        changes = [(e['time_s'], e['after']) for e in result['events'] if e['kind'] == 'relay_change']
+        self.assertEqual(changes, [(0, True), (2, False)])
+        self.assertAlmostEqual(result['totals']['pump_runtime_s'], 2)
+
+    def test_independent_supplies_check_loads_per_source(self):
+        graph = {'nodes': [], 'edges': []}
+        for suffix in ('a', 'b'):
+            supply = f'supply-{suffix}'
+            pump = f'pump-{suffix}'
+            add_component(graph, supply, 'power', {'max_a': 2})
+            add_component(graph, pump, 'pump', {'current_a': 1.5})
+            wire(graph, supply, 'e_plus', pump, 'e_plus')
+            wire(graph, supply, 'e_minus', pump, 'e_minus')
+        result = solver.solve_electric(graph, LIB, {})
+        self.assertEqual(result['supply_max_a'], 4)
+        self.assertEqual(result['total_current_a'], 3)
+        self.assertEqual(result['warnings'], [])
+        self.assertEqual([row['ok'] for row in result['supply_capacity']], [True, True])
+        params(graph, 'supply-a')['max_a'] = 1
+        params(graph, 'supply-b')['max_a'] = 5
+        result = solver.solve_electric(graph, LIB, {})
+        self.assertEqual(result['supply_max_a'], 6)
+        self.assertEqual([row['ok'] for row in result['supply_capacity']], [False, True])
+        self.assertTrue(any('容量不足' in warning and 'supply-a' in warning for warning in result['warnings']))
+
+        circuit = circuit_graph(p_now=1.9, supply_max_a=1)
+        add_component(circuit, 'idle-supply', 'power', {'max_a': 5})
+        steady = solver.solve(circuit, LIB)
+        capacity = steady['control']['capacity']
+        self.assertFalse(capacity['ok'])
+        self.assertLess(capacity['total_a'], capacity['max_a'])
+        dynamic = simulate(request(circuit, 2, pressure_bar=1.9), LIB)
+        self.assertEqual(dynamic['status'], 'completed', dynamic['diagnostics'])
+        groups = dynamic['samples'][0]['electrical_capacity']['groups']
+        self.assertEqual([group['ok'] for group in groups], [False, True])
+
+    def test_parallel_power_sharing_is_unknown_and_opposing_polarity_blocks_drive(self):
+        graph = {'nodes': [], 'edges': []}
+        add_component(graph, 'source-a', 'power')
+        add_component(graph, 'source-b', 'power')
+        add_component(graph, 'pump', 'pump')
+        wire(graph, 'source-a', 'e_plus', 'pump', 'e_plus')
+        wire(graph, 'source-a', 'e_minus', 'pump', 'e_minus')
+        wire(graph, 'source-a', 'e_plus', 'source-b', 'e_plus')
+        wire(graph, 'source-a', 'e_minus', 'source-b', 'e_minus')
+        parallel = solver.solve_electric(graph, LIB, {})
+        self.assertTrue(parallel['load_state']['pump'])
+        group, = parallel['supply_capacity']
+        self.assertEqual(group['sources'], ['source-a', 'source-b'])
+        self.assertEqual(group['draw_a'], 1.5)
+        self.assertIsNone(group['ok'])
+        self.assertTrue(any('分担电流' in warning for warning in parallel['warnings']))
+        unwire(graph, 'source-a', 'e_plus', 'source-b', 'e_plus')
+        unwire(graph, 'source-a', 'e_minus', 'source-b', 'e_minus')
+        wire(graph, 'source-a', 'e_plus', 'source-b', 'e_minus')
+        wire(graph, 'source-a', 'e_minus', 'source-b', 'e_plus')
+        reversed_sources = solver.solve_electric(graph, LIB, {})
+        self.assertFalse(reversed_sources['load_state']['pump'])
+        self.assertEqual(reversed_sources['supply_capacity'], [])
+        self.assertTrue(any('反极性' in warning for warning in reversed_sources['warnings']))
+
     def test_board_drives_relay_then_series_pressure_contacts(self):
         graph = relay_circuit()
         for high_closed in (True, False):
@@ -49,7 +119,7 @@ class ElectricalControlTests(unittest.TestCase):
         self.assertFalse(result['load_state']['pump'])
 
     def test_multiple_branches_and_isolated_groups(self):
-        graph = circuit_graph()
+        graph = circuit_graph(supply_max_a=3)
         add_component(graph, 'split', 'terminal_block')
         unwire(graph, 'n16', 'o_inlet_p', 'n20', 'e_plus')
         unwire(graph, 'n16', 'o_flush_p', 'n21', 'e_plus')

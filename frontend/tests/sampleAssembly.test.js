@@ -59,6 +59,18 @@ test('the assembly exports physical tube size and endpoint elevation to the hydr
   assert.equal(graph.edges.length, 2)
 })
 
+test('a missing physical port leaves an invalid route for the assembly simulation guard', () => {
+  const { nodes, edges, assembly } = crossingRoutes()
+  const [edge] = edges
+  const missing = { ...edge, targetHandle: 'deleted-port' }
+  const scene = buildAssembly(nodes, [missing], assembly)
+  const route = scene.routes[edge.id]
+  assert.equal(route.valid, false)
+  assert.equal(route.end.id, missing.targetHandle)
+  assert.deepEqual(route.points, [])
+  assert.match(scene.diagnostics[0].message, /端口不存在/)
+})
+
 function crossingRoutes() {
   const catalog = JSON.parse(readFileSync(new URL('../../backend/data/components.json', import.meta.url), 'utf8'))
   const compDef = catalog.components.find(part => part.id === 'union')
@@ -122,14 +134,34 @@ test('locked routes reserve their geometry before earlier automatic routes', () 
   assert.equal(conflicts[automatic.id].cutLength, originalAuto.cutLength)
 })
 
+test('manual waypoints reserve their route before automatic routing, independent of edge order', () => {
+  const { nodes, edges, assembly } = crossingRoutes()
+  const [automatic, manual] = edges
+  const original = buildAssembly(nodes, [manual], assembly).routes[manual.id]
+  const autoLength = buildAssembly(nodes, [automatic], assembly).routes[automatic.id].cutLength
+  const midpoint = original.start.position.map((value, axis) => (value + original.end.position[axis]) / 2)
+  assembly.tubes[manual.id] = { waypoints: [midpoint] }
+  assembly.routeOrder = [automatic.id]
+
+  for (const order of [edges, [...edges].reverse()]) {
+    const { routes, diagnostics } = buildAssembly(nodes, order, assembly)
+    assert.deepEqual(diagnostics, [])
+    assert.deepEqual(routes[manual.id].points, original.points)
+    assert.equal(routes[manual.id].cutLength, original.cutLength)
+    assert.ok(routes[automatic.id].cutLength > autoLength)
+  }
+})
+
 test('service space reroutes an unrelated tube and flags a locked tube without changing it', () => {
   const nodes = [['left', 'union'], ['right', 'union'], ['filter', 'pp']].map(([id, compId]) => ({ id, data: { compId, params: {} } }))
   const id = edgeId('left', 'out', 'right', 'in')
   const edges = [{ id, source: 'left', sourceHandle: 'out', target: 'right', targetHandle: 'in' }]
   const assembly = makeAssembly(nodes, false, { placements: { left: { position: [-200, 6, 0] },
     right: { position: [200, 6, 0] }, filter: { position: [0, 36, 0] } } })
-  const straight = buildAssembly(nodes, edges, assembly).routes[id]
+  const current = buildAssembly(nodes, edges, assembly)
+  const straight = current.routes[id]
   assert(straight.valid)
+  assert.ok(current.diagnostics.some(issue => issue.kind === 'service-tube' && issue.id === 'filter' && issue.otherId === id))
   const reserved = makeAssembly(nodes, false, { ...assembly, reserveServiceSpace: true })
   const detour = buildAssembly(nodes, edges, reserved)
   assert.deepEqual(detour.diagnostics, [])

@@ -185,7 +185,9 @@ function chordNearBox(a, b, min, max, radius) {
 function prepareObstacle(obstacle) {
   if (Array.isArray(obstacle.points) && obstacle.points.length >= 2 && obstacle.points.every(vector) && nonnegative(obstacle.radius)) {
     const spans = obstacle.points.slice(1).map((to, i) => ({ from: obstacle.points[i], to, ...boxOf([obstacle.points[i], to]) }))
-    return { ...obstacle, spans, worldBounds: boxOf(obstacle.points), sampleError: obstacle.sampleError ?? ARC_ERROR }
+    return { ...obstacle, spans, worldBounds: boxOf(obstacle.points),
+      clearance: nonnegative(obstacle.clearance) ? obstacle.clearance : 0,
+      sampleError: nonnegative(obstacle.sampleError) ? obstacle.sampleError : ARC_ERROR }
   }
   if (vector(obstacle.min) && vector(obstacle.max)) {
     const worldBounds = vector(obstacle.worldMin) && vector(obstacle.worldMax)
@@ -243,11 +245,13 @@ export function tubeOccupiesVolume(route, obstacle) {
 function checkCollisions(geometry, start, end, obstacles, bodyRadius, clearance) {
   const box = boxOf(geometry.points)
   const nearby = obstacles.filter(o => !o.worldBounds ||
-    boxesNear(box, o.worldBounds, bodyRadius + clearance + geometry.sampleError + (o.radius || 0) + (o.sampleError || 0)))
+    boxesNear(box, o.worldBounds, bodyRadius + Math.max(clearance, o.clearance || 0) + geometry.sampleError
+      + (o.radius || 0) + (o.sampleError || 0)))
   for (const chord of geometry.chords) {
     const margin = bodyRadius + clearance + chord.error
     for (const obstacle of nearby) {
-      const gap = margin + (obstacle.spans ? obstacle.radius + obstacle.sampleError : 0)
+      const gap = obstacle.spans ? bodyRadius + chord.error + Math.max(clearance, obstacle.clearance)
+        + obstacle.radius + obstacle.sampleError : margin
       if (obstacle.worldBounds && !chordNearBox(chord.from, chord.to, obstacle.worldBounds.min, obstacle.worldBounds.max, gap)) continue
       if (obstacle.spans) {
         for (const span of obstacle.spans) {
@@ -536,6 +540,7 @@ export function tubeLockObstacle(lock, id, name) {
   if (!validTubePoints(lock?.points) || !validProfile(lock?.profile)) return null
   return {
     id, name, points: lock.points, radius: lock.profile.outerDiameter / 2,
+    clearance: lock.profile.clearance ?? 1,
     sampleError: nonnegative(lock.sampleError) ? lock.sampleError : ARC_ERROR,
   }
 }

@@ -25,14 +25,23 @@ class Nets:
         self.parents = {}
         for a, b in connections:
             self.parents[self.root(a)] = self.root(b)
-        self.source_at = {}
+        grouped = {}
         self.shorted = set()
         for source in sources:
             plus, minus = self.root((source, 'e_plus')), self.root((source, 'e_minus'))
             if plus == minus:
                 self.shorted.add(source)
             else:
-                self.source_at.setdefault((plus, minus), source)
+                grouped.setdefault((plus, minus), []).append(source)
+        self.conflicting = set()
+        self.supply_groups = []
+        self.source_at = {}
+        for (plus, minus), group in grouped.items():
+            if (minus, plus) in grouped:
+                self.conflicting.update(group)
+            else:
+                self.supply_groups.append(group)
+                self.source_at[(plus, minus)] = group[0]
 
     def root(self, terminal):
         while self.parents.get(terminal, terminal) != terminal:
@@ -177,7 +186,7 @@ def _electrical_connections(elements, edges, ports, switches):
 
 
 def _load_results(elements, connected, nets, names):
-    loads, load_state = [], {}
+    loads, load_state, draw_by_source = [], {}, {}
     for nid, (kind, params) in elements.items():
         if kind not in LOAD_CURRENT_A:
             continue
@@ -186,6 +195,8 @@ def _load_results(elements, connected, nets, names):
         rating = params.get('current_a', LOAD_CURRENT_A[kind])
         rating = rating if number(rating) and rating >= 0 else LOAD_CURRENT_A[kind]
         powered = source is not None
+        if powered:
+            draw_by_source[source] = draw_by_source.get(source, 0.0) + rating
         loads.append({'id': nid, 'comp_id': kind, 'name': names[kind], 'wired': wired,
                       'powered': powered, 'current_a': round(rating, 2) if powered else 0.0,
                       'rated_a': round(rating, 2)})
@@ -193,7 +204,26 @@ def _load_results(elements, connected, nets, names):
             load_state[kind] = powered or bool(load_state.get(kind))
         else:
             load_state.setdefault(kind, None)
-    return loads, load_state
+    return loads, load_state, draw_by_source
+
+
+def _supply_capacity(groups, draw_by_source, elements, warnings):
+    capacity = []
+    for group in groups:
+        ratings = [elements[source][1].get('max_a', 2.0) for source in group]
+        limit = sum(ratings) if all(number(rating) and rating >= 0 for rating in ratings) else None
+        draw = draw_by_source.get(group[0], 0.0)
+        overload = limit is not None and draw > limit + 1e-9
+        labels = '、'.join(group)
+        if overload:
+            warnings.add(f'电源容量不足：{labels} 的泵阀负载 {draw:g} A 超过额定 {limit:g} A')
+        if len(group) > 1 and draw > 0:
+            warnings.add(f'电源 {labels} 同极并联，仿真无法确定各电源的分担电流')
+        if limit is None:
+            warnings.add(f'电源 {labels} 缺少有效额定电流，无法核对容量')
+        capacity.append({'sources': group, 'draw_a': round(draw, 6), 'limit_a': limit,
+                         'ok': False if overload else True if limit is not None and len(group) == 1 else None})
+    return capacity
 
 
 def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
@@ -221,14 +251,19 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
     powered_sources = [nid for nid in sources if elements[nid][1].get('enabled', True) is True]
     relay_ids = [nid for nid, (kind, _) in elements.items() if kind in RELAY_TYPES]
     changeovers = [nid for nid in relay_ids if elements[nid][0] == 'yyc_2s']
-    warnings, shorted = set(), set()
+    warnings, shorted, conflicting = set(), set(), set()
     rules = _rules(elements, warnings)
     previous = timer_started or {}
-    outputs, relays = (), ()
+    outputs, relays = previous.get('settled_topology', ((), ())) if time_s is not None else ((), ())
+    # Begin at the previously settled contacts so a NO holding connection
+    # keeps supplying its coil after the momentary start signal disappears.
+    outputs = tuple(item for item in outputs if item[0] in rules and item[2] in powered_sources)
+    relays = tuple(nid for nid in relays if nid in relay_ids)
     seen = set()
     for _ in range(sum(map(len, rules.values())) + len(relay_ids) + 2):
         nets = Nets([*fixed_connections, *_active_connections(outputs, relays, changeovers)], powered_sources)
         shorted.update(nets.shorted)
+        conflicting.update(nets.conflicting)
         observed_contacts = {**switches, **dict.fromkeys(relays, True)}
         next_outputs, next_relays, states, started, timer_warnings = _evaluate(
             elements, nets, rules, observed_contacts, time_s, previous)
@@ -249,9 +284,13 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
                         for name, state in channels.items()} for nid, channels in states.items()}
     else:
         warnings.update(timer_warnings)
+        if time_s is not None:
+            started['settled_topology'] = outputs, relays
     warnings.update(f'电源 {nid} 的正负端在同一电气节点（短接），该电源不参与驱动' for nid in shorted)
+    warnings.update(f'电源 {nid} 与其他电源反极性并接，该电源不参与驱动' for nid in conflicting)
     connected = {terminal for wire in wires for terminal in wire}
-    loads, load_state = _load_results(elements, connected, nets, {kind: value['name'] for kind, value in definitions.items()})
+    loads, load_state, draw_by_source = _load_results(
+        elements, connected, nets, {kind: value['name'] for kind, value in definitions.items()})
     controller = {nid: {'input': nets.source(nid, 'dc_plus', 'dc_minus') is not None,
                         'action': params.get('action', 'make_water'),
                         'outputs_on': [output for owner, output, _ in outputs if owner == nid]}
@@ -260,7 +299,7 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
     for nid, (kind, params) in elements.items():
         if kind == 'power':
             limit = params.get('max_a', 2.0)
-            status[nid] = {'kind': kind, 'powered': nid in powered_sources and nid not in nets.shorted,
+            status[nid] = {'kind': kind, 'powered': nid in powered_sources and nid not in (nets.shorted | nets.conflicting),
                            'limit_a': limit if number(limit) and limit >= 0 else None}
         elif kind == 'controller':
             board = controller[nid]
@@ -278,10 +317,12 @@ def solve_electric(graph, lib, contacts, *, time_s=None, timer_started=None):
         status[load['id']] = {'kind': load['comp_id'], 'powered': load['powered'] if controlled else None,
                               'circuit_controlled': controlled}
     pending = [state['due_s'] for rules_at in states.values() for state in rules_at.values() if state['due_s'] is not None]
-    capacity = [elements[nid][1].get('max_a', 2.0) for nid in powered_sources]
+    capacity = _supply_capacity(nets.supply_groups, draw_by_source, elements, warnings)
+    limits = [group['limit_a'] for group in capacity]
     return {'loads': loads, 'load_state': load_state, 'relay_closed': {nid: nid in relays for nid in relay_ids},
             'controller': controller, 'sources': sources, 'rule_states': states, 'warnings': sorted(warnings),
             'electrical_status': status,
             'timer_started': started, 'next_timer_s': min(pending, default=None),
-            'total_current_a': round(sum(load['current_a'] for load in loads), 2),
-            'supply_max_a': max((x if number(x) and x >= 0 else 2.0 for x in capacity), default=None)}
+            'total_current_a': round(sum(draw_by_source.values()), 6),
+            'supply_max_a': sum(limits) if limits and all(limit is not None for limit in limits) else None,
+            'supply_capacity': capacity}

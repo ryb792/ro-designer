@@ -143,6 +143,21 @@ class HydraulicProfilesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PerformanceCurve.read(shape)
 
+    def test_invalid_water_parameters_are_rejected_in_both_solvers(self):
+        cases = [('ro_mem', 'gpd', 0), ('ro_mem', 'rejection', 101), ('check_valve', 'crack_p', -.3),
+                 ('pp', 'dp_rated', -.1), ('faucet', 'open_pct', 125), ('solenoid_inlet', 'open', 'false')]
+        for kind, field, value in cases:
+            with self.subTest(kind=kind, field=field):
+                graph = circuit_graph()
+                params(graph, kind)[field] = value
+                steady = solver.solve(graph, LIB)
+                self.assertFalse(steady['ok'])
+                self.assertIn(field, steady['error'])
+                dynamic = dynamics.simulate({'graph': graph, 'duration_s': 1,
+                                             'initial_state': {'volume_l': 0}}, LIB)
+                self.assertEqual(dynamic['status'], 'stopped')
+                self.assertIn(field, dynamic['diagnostics'][0]['message'])
+
 
 if __name__ == '__main__':
     unittest.main()

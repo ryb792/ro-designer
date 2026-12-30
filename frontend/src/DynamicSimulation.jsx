@@ -185,13 +185,23 @@ function ElectricalSnapshot({ sample, labels, onLocate }) {
   if (!devices.length) return null
   const labelFor = id => (labels.get(id) || id).replace(` · ${id}`, '')
   const capacity = sample.electrical_capacity
-  const overloaded = capacity?.limit_a != null && capacity.draw_a > capacity.limit_a
+  const overloaded = capacity?.groups
+    ? capacity.groups.some(group => group.ok === false)
+    : capacity?.limit_a != null && capacity.draw_a > capacity.limit_a
   return <details className="dynamic-details dynamic-electrical" open>
     <summary>当前时刻电路状态 · {devices.length} 个元件</summary>
     {capacity && <p className={overloaded ? 'dynamic-note' : 'dynamic-context'}>
       已通电泵阀合计 {format(capacity.draw_a)} A{capacity.limit_a != null && ` · 电源额定 ${format(capacity.limit_a)} A`}
-      {overloaded && ' · 超出额定值'}
+      {overloaded && ' · 电源负载超出额定值'}
     </p>}
+    {capacity?.groups && (capacity.groups.length > 1 || capacity.groups.some(group => group.sources.length > 1)) && <ul className="dynamic-context">
+      {capacity.groups.map(group => <li key={JSON.stringify(group.sources)}>
+        {group.sources.map(labelFor).join('、')} · {format(group.draw_a)} A
+        {group.limit_a != null && ` / ${format(group.limit_a)} A`}
+        {group.ok === false && ' · 超出额定值'}
+        {group.sources.length > 1 && ' · 分担电流未知'}
+      </li>)}
+    </ul>}
     <div className="dynamic-electrical-grid">{devices.map(([id, device]) => {
       const signals = ELECTRICAL_FIELDS.flatMap(({ key, label, states }) => {
         const value = electricalFieldValue(device, key)

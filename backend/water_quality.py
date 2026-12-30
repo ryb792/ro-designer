@@ -404,27 +404,32 @@ class QualityTransport:
             _, self.flush_end = self._membrane_content("product", result.cells)
             _, self.flush_feed_end = self._membrane_content("feed", result.cells)
         if v["selected"] > VOLUME_EPS:
-            concentration = _ppm(v["selected"], m["selected"])
+            delivery_offset = 0.0
+            beginning = None
+            if self.draw_start is None:
+                front = self._observe(self.cells, tank, frame, min(0.001, seconds))
+                if front.volumes["selected"] <= VOLUME_EPS:
+                    delivery_offset, beginning = self._delivery_prefix(tank, frame, seconds, VOLUME_EPS, result)
+                self.draw_start = start_time + delivery_offset
             needed = min(v["selected"], max(0.0, self.settings["first_cup_l"] - self.cup_l))
             if not self.draw_finished and needed > VOLUME_EPS:
+                # Integrate only the portion that reached the cup. The average
+                # of the remaining discharge can be very different during washout.
+                cup_seconds, filled = ((seconds, result) if needed == v["selected"] else
+                                       self._delivery_prefix(tank, frame, seconds, needed, result))
+                cup_tds = _ppm(filled.volumes["selected"], filled.salts["selected"])
                 self.cup_l += needed
-                self.cup_mass = _add_mass(self.cup_mass, None if concentration is None else needed * concentration)
-                if concentration is not None:
-                    instant = min(0.001, seconds)
-                    front = self._observe(self.cells, tank, frame, instant)
-                    candidates = [self.cup_peak or 0.0, concentration,
-                                  _ppm(front.volumes["selected"], front.salts["selected"])]
-                    if needed == v["selected"]:
-                        back = self._observe(result.cells, result.tank, frame, instant)
-                        candidates.append(_ppm(back.volumes["selected"], back.salts["selected"]))
+                self.cup_mass = _add_mass(self.cup_mass, None if cup_tds is None else needed * cup_tds)
+                if cup_tds is not None:
+                    instant = min(0.001, max(0.0, cup_seconds - delivery_offset))
+                    front_tds = self._observed_tds(tank, frame, beginning, instant)
+                    before_end = self._observe(self.cells, tank, frame, cup_seconds - instant)
+                    back_tds = self._observed_tds(tank, frame, before_end, instant)
+                    candidates = [self.cup_peak or 0.0, cup_tds,
+                                  front_tds, back_tds]
                     self.cup_peak = max(value for value in candidates if value is not None)
-            if self.draw_start is None:
-                self.draw_start = start_time
             if not self.draw_finished:
-                if concentration is None or concentration > self.settings["target_tds_ppm"]:
-                    self.target = None
-                elif self.target is None:
-                    self.target = (start_time - self.draw_start, self.volumes["waste"], self.volumes["selected"])
+                self._track_target(tank, frame, seconds, result, start_time, delivery_offset, beginning)
         elif self.draw_start is not None:
             self.draw_finished = True
         self.cells = result.cells
@@ -450,6 +455,53 @@ class QualityTransport:
 
     def _observe(self, cells, tank, frame, seconds):
         return transfer(self.caps, cells, tank, frame, seconds, self.settings.get("faucet_id"))
+
+    def _observed_tds(self, tank, frame, prefix, seconds):
+        observation = (self._observe(self.cells, tank, frame, seconds) if prefix is None else
+                       self._observe(prefix.cells, prefix.tank, frame, seconds))
+        return _ppm(observation.volumes["selected"], observation.salts["selected"])
+
+    def _track_target(self, tank, frame, seconds, result, start_time, delivery_offset, beginning):
+        threshold = self.settings["target_tds_ppm"]
+        instant = min(0.001, seconds - delivery_offset)
+        before_end = self._observe(self.cells, tank, frame, seconds - instant)
+        end = self._observed_tds(tank, frame, before_end, instant)
+        if end is None or end > threshold:
+            self.target = None
+            return
+        front = self._observed_tds(tank, frame, beginning, instant)
+        average = _ppm(result.volumes["selected"], result.salts["selected"])
+        if front is not None and front <= threshold and average is not None and average <= threshold:
+            if self.target is not None:
+                return
+            elapsed, prefix = delivery_offset, beginning
+        else:
+            # Locate the last observed transition into range within the step.
+            # A whole-step average can hide high TDS at the beginning of a draw.
+            low, elapsed, prefix = delivery_offset, seconds - instant, before_end
+            while elapsed - low > max(instant / 4, 1e-8):
+                mid = (low + elapsed) / 2
+                probe = self._observe(self.cells, tank, frame, mid)
+                value = self._observed_tds(tank, frame, probe, instant)
+                if value is None or value > threshold:
+                    low = mid
+                else:
+                    elapsed, prefix = mid, probe
+        previous = prefix.volumes if prefix else {"waste": 0.0, "selected": 0.0}
+        self.target = (start_time + elapsed - self.draw_start,
+                       self.volumes["waste"] + previous["waste"], self.volumes["selected"] + previous["selected"])
+
+    def _delivery_prefix(self, tank, frame, seconds, volume, result):
+        """Locate where a fixed-flow substep first delivers the requested volume."""
+        low, high = 0.0, seconds
+        while high - low > 1e-8:
+            middle = (low + high) / 2
+            prefix = self._observe(self.cells, tank, frame, middle)
+            if prefix.volumes["selected"] < volume:
+                low = middle
+            else:
+                high, result = middle, prefix
+        return high, result
 
     def summary(self, tank):
         volume, salt = self._inventory(self.cells, tank)

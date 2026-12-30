@@ -251,9 +251,11 @@ function ControlPanel({ control, graph, lib }) {
         </table>
       )}
       {control.capacity && (
-        <div className={`cap-box ${control.capacity.ok ? '' : 'cap-bad'}`}>
+        <div className={`cap-box ${control.capacity.ok === false ? 'cap-bad' : ''}`}>
           电源容量：{control.capacity.total_a} A / {control.capacity.max_a} A
-          {control.capacity.ok ? ' ✓' : ' ✗ 超载——实际会欠压/过载，更换更大电源或减小负载'}
+          {control.capacity.ok === true && ' ✓'}
+          {control.capacity.ok === false && ' ✗ 有电源超载'}
+          {control.capacity.ok == null && ' · 并联电源的分担电流未知'}
         </div>
       )}
       {outputs.length > 0 && <>

@@ -109,6 +109,21 @@ class CalibrationTests(unittest.TestCase):
             self.assertGreater(metrics[key]['predicted'], 0, result['diagnostics'])
             self.assertIsNotNone(metrics[key]['absolute_error'])
 
+    def test_draw_prediction_requires_pressure_trigger_and_excludes_shared_supply_volume(self):
+        response = {'events': [{'kind': 'pump_start', 'component_id': 'pump', 'time_s': 10}], 'samples': [
+            {'time_s': 0, 'tank_volume_l': 1, 'flows_lmin': {'inlet': 0, 'waste': 0, 'membrane': 0}},
+            {'time_s': 10, 'phase': 'before', 'tank_volume_l': .8,
+             'flows_lmin': {'inlet': 0, 'waste': 0, 'membrane': 0}},
+        ]}
+        self.assertEqual(calibration._draw_predictions(response, 'pump', 'high'), {})
+        response['events'].insert(0, {'kind': 'contact_change', 'component_id': 'high', 'time_s': 8,
+                                      'after': {'contact': True}})
+        metrics = calibration._draw_predictions(response, 'pump', 'high')
+        self.assertEqual(metrics['draw_time_s'][0], 10)
+        self.assertAlmostEqual(metrics['usable_l'][0], .2)
+        response['samples'][0]['flows_lmin']['inlet'] = 0.3
+        self.assertNotIn('usable_l', calibration._draw_predictions(response, 'pump', 'high'))
+
 
 if __name__ == '__main__':
     unittest.main()

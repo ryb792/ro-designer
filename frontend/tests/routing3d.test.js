@@ -237,6 +237,16 @@ test('obstructions mark a locked pipe for review without taking an available det
   assert.match(blocked.issues[0], /已裁管路/)
 })
 
+test('neighboring tubes honor the greater clearance even when it belongs to the already locked tube', () => {
+  const { lock } = lockedRoute({ ...line, profile: { ...profile, clearance: 4 } })
+  const obstacle = tubeLockObstacle(lock, 'existing', '高间隙管路')
+  const neighbor = y => solveTubeRoute({ ...line, start: port([0, y, 0], [1, 0, 0]),
+    end: port([300, y, 0], [-1, 0, 0]), waypoints: [[150, y, 0]], obstacles: [obstacle] })
+
+  assert.match(neighbor(9).issues[0], /高间隙管路/)
+  assert.equal(neighbor(11).valid, true)
+})
+
 test('a malformed lock cannot silently acquire a different valid shape or cut length', () => {
   const { lock } = lockedRoute(line)
   const result = validateTubeLock({ ...line, lock: { ...lock, cutLength: lock.cutLength + 40 } })

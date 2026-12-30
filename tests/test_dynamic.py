@@ -209,6 +209,19 @@ class DynamicAcceptanceTests(unittest.TestCase):
         self.assertAlmostEqual(result["totals"]["faucet_l"], 0.01, delta=0.001)
         self.assert_water_balance(result)
 
+    def test_open_faucet_restarts_a_dry_tank_with_open_high_switch(self):
+        design = pure_flush_graph(冲洗阀开=False)
+        result = self.completed(request(design, 5, volume_l=0, contacts={"n9": False},
+                                        events=[event(2, "n14", "open_pct", 100)]))
+        before, after = (self.sample(result, 2, phase) for phase in ("before", "after"))
+        self.assertFalse(before["pumps"]["n6"])
+        self.assertEqual(before["flows_lmin"]["faucet"], 0)
+        self.assertTrue(after["switches"]["n9"]["contact"])
+        self.assertTrue(after["pumps"]["n6"])
+        self.assertEqual(self.event_time(result, "pump_start", "n6"), 2)
+        self.assertGreater(after["flows_lmin"]["faucet"], 0)
+        self.assert_water_balance(result)
+
     def test_t12_salt_and_system_water_use_their_own_balances(self):
         events = [event(3, "n1", "tds_in", 450), event(9, "n14", "open_pct", 20)]
         result = self.completed(request(circuit_graph(), 18, pressure_bar=1.9, tds_ppm=12, events=events))
@@ -262,6 +275,14 @@ class DynamicAcceptanceTests(unittest.TestCase):
         self.assertAlmostEqual(flows["waste"], flows["inlet"], places=8)
         self.assert_water_balance(result)
 
+    def test_decimal_sampling_shares_timestamps_with_repeated_events(self):
+        result = self.completed(request(circuit_graph(), 0.6, pressure_bar=2.25, contacts={"n9": False},
+                                        events=[{**event(0.3, "n14", "open_pct", 0), "repeat_interval_s": 0.2}],
+                                        sample_interval_s=0.1))
+        self.assertEqual([(s["time_s"], s["phase"]) for s in result["samples"]],
+                         [(0, None), (0.1, None), (0.2, None), (0.3, "before"), (0.3, "after"),
+                          (0.4, None), (0.5, "before"), (0.5, "after"), (0.6, None)])
+
     def test_t12_inlet_receiving_backflow_does_not_set_flush_tds(self):
         graph = {"nodes": [
             {"id": "feed", "component_id": "inlet", "params": {"p_in": 1, "tds_in": 300}},
@@ -281,6 +302,47 @@ class DynamicAcceptanceTests(unittest.TestCase):
             self.assertLess(sample["flows_lmin"]["inlet"], 0)
             self.assertGreater(sample["flows_lmin"]["flush"], 0)
             self.assertAlmostEqual(sample["flush_source_tds_ppm"]["flush"], 12, places=8)
+        self.assert_water_balance(result)
+
+    def test_inlet_boundary_tee_mixes_returning_tank_water_by_actual_flow(self):
+        graph = {"nodes": [
+            {"id": "feed", "component_id": "inlet", "params": {"p_in": 1.5, "tds_in": 300}},
+            {"id": "tee", "component_id": "tee", "params": {}},
+            {"id": "pipe", "component_id": "pipe", "params": {"length_m": 10, "inner_diameter_mm": 2}},
+            {"id": "tank", "component_id": "tank", "params": {"p_now": 2, "tds_tank": 12}},
+            {"id": "flush", "component_id": "flush_valve_2way", "params": {"open": True}},
+            {"id": "tap", "component_id": "faucet", "params": {"open_pct": 100}},
+        ], "edges": [
+            {"from_node": a, "from_port": ap, "to_node": b, "to_port": bp}
+            for a, ap, b, bp in (("feed", "out", "tee", "p1"), ("tee", "p2", "pipe", "in"),
+                                  ("pipe", "out", "tank", "in"), ("tee", "p3", "flush", "in"),
+                                  ("flush", "out", "tap", "in"))
+        ]}
+        result = self.completed(request(graph, 0.5, pressure_bar=2, tds_ppm=12))
+        for sample in result["samples"]:
+            flows = sample["flows_lmin"]
+            self.assertGreater(flows["inlet"], 0)
+            self.assertLess(flows["tank"], 0)
+            expected = (flows["inlet"] * 300 - flows["tank"] * 12) / flows["flush"]
+            self.assertAlmostEqual(sample["flush_source_tds_ppm"]["flush"], expected, places=6)
+        self.assert_water_balance(result)
+
+    def test_reverse_concentrate_channel_does_not_remove_salt(self):
+        graph = {"nodes": [
+            {"id": "tank", "component_id": "tank", "params": {}},
+            {"id": "ro", "component_id": "ro_mem", "params": {"rejection": 97}},
+            {"id": "tee", "component_id": "tee", "params": {}},
+            {"id": "flush", "component_id": "flush_valve_2way", "params": {"open": True}},
+            {"id": "tap", "component_id": "faucet", "params": {"open_pct": 100}},
+        ], "edges": [
+            {"from_node": a, "from_port": ap, "to_node": b, "to_port": bp}
+            for a, ap, b, bp in (("ro", "conc", "tank", "in"), ("tee", "p1", "ro", "in"),
+                                  ("tee", "p2", "flush", "in"), ("flush", "out", "tap", "in"))
+        ]}
+        result = self.completed(request(graph, 0.5, pressure_bar=2, tds_ppm=18))
+        for sample in result["samples"]:
+            self.assertLess(sample["component_flows_lmin"]["ro:chan"], -0.1)
+            self.assertAlmostEqual(sample["flush_source_tds_ppm"]["flush"], 18, places=8)
         self.assert_water_balance(result)
 
     def test_t14_illegal_inputs_explain_failure(self):

@@ -218,7 +218,8 @@ export function tubeProfile(item, start) {
   const outerDiameter = positive(item?.outerDiameter, standard.outerDiameter)
   const innerDiameter = positive(item?.innerDiameter, standard.innerDiameter)
   const minBendRadius = positive(item?.minBendRadius, standard.minBendRadius)
-  return { ...standard, outerDiameter, innerDiameter, minBendRadius }
+  const clearance = Number.isFinite(item?.clearance) && item.clearance >= 0 ? item.clearance : standard.clearance ?? 1
+  return { ...standard, outerDiameter, innerDiameter, minBendRadius, clearance }
 }
 
 export function buildAssembly(nodes, edges, assembly) {
@@ -226,7 +227,8 @@ export function buildAssembly(nodes, edges, assembly) {
   const byId = Object.fromEntries(items.map(item => [item.id, item]))
   const obstructions = assemblyObstructions(assembly.obstructions)
   const obstacles = [...items.map(item => item.obstacle), ...walls(assembly.cabinet), ...obstructions]
-  const service = assembly.reserveServiceSpace === true ? serviceObstacles(items) : []
+  const service = serviceObstacles(items)
+  const avoidServiceSpace = assembly.reserveServiceSpace === true
   const diagnostics = []
   const routes = {}
   const wires = []
@@ -235,36 +237,33 @@ export function buildAssembly(nodes, edges, assembly) {
     const start = byId[edge.source]?.ports[edge.sourceHandle]
     const end = byId[edge.target]?.ports[edge.targetHandle]
     const settings = assembly.tubes[edge.id]
-    if ((!start || !end) && !settings?.lock) {
-      diagnostics.push({ id: edge.id, message: '连线引用的元件或端口不存在' })
-      continue
-    }
     const name = `${byId[edge.source]?.label || edge.source} ${start?.label || edge.sourceHandle} → ${byId[edge.target]?.label || edge.target} ${end?.label || edge.targetHandle}`
     if (!settings?.lock && start?.medium === 'electric' && end?.medium === 'electric') {
       wires.push({ edge, start, end, name, settings: assembly.wires?.[edge.id] })
       continue
     }
-    water.push({ edge, start, end, name, settings })
+    const manual = Array.isArray(settings?.waypoints) && settings.waypoints.length > 0
+    water.push({ edge, start, end, name, settings, manual })
   }
 
-  if (assembly.routeOrder?.length) {
-    const priority = new Map(assembly.routeOrder.map((id, index) => [id, index]))
-    water.sort((first, second) => (priority.get(first.edge.id) ?? priority.size) - (priority.get(second.edge.id) ?? priority.size))
-  }
+  const priority = new Map(assembly.routeOrder?.map((id, index) => [id, index]))
+  water.sort((first, second) => Number(second.manual) - Number(first.manual)
+    || (priority.get(first.edge.id) ?? priority.size) - (priority.get(second.edge.id) ?? priority.size))
   const reserved = water.map(({ edge, name, settings }) =>
     settings?.lock ? tubeLockObstacle(settings.lock, edge.id, name) : null).filter(Boolean)
   const routed = []
-  for (const { edge, start, end, settings, name } of water) {
+  for (const { edge, start, end, settings, name, manual } of water) {
     const profile = tubeProfile(settings, start)
     const serviceSpaces = service.filter(space => ![edge.source, edge.target].includes(space.owner))
-    const manual = Array.isArray(settings?.waypoints) && settings.waypoints.length > 0
     let route
     if (settings?.lock) {
       route = validateTubeLock({ lock: settings.lock, start, end, profile,
         obstacles: [...obstacles, ...reserved.filter(tube => tube.id !== edge.id)] })
+    } else if (!start || !end) {
+      route = { valid: false, issues: ['连线引用的元件或端口不存在'], points: [], waypoints: [] }
     } else if (start.medium === 'water' && end.medium === 'water') {
       route = solveTubeRoute({ start, end, profile, waypoints: settings?.waypoints,
-        obstacles: [...obstacles, ...reserved, ...routed, ...(manual ? [] : serviceSpaces)] })
+        obstacles: [...obstacles, ...reserved, ...routed, ...(!manual && avoidServiceSpace ? serviceSpaces : [])] })
     } else {
       route = { valid: false, issues: ['水路端口与电气端子不能连接'], points: [], waypoints: [] }
     }
@@ -273,12 +272,13 @@ export function buildAssembly(nodes, edges, assembly) {
       end: end || { componentId: edge.target, id: edge.targetHandle, label: edge.targetHandle },
     }
     if (route.valid && !route.locked) {
-      routed.push({ id: edge.id, name, points: route.points, radius: profile.outerDiameter / 2, sampleError: route.sampleError })
+      routed.push({ id: edge.id, name, points: route.points, radius: profile.outerDiameter / 2,
+        clearance: profile.clearance, sampleError: route.sampleError })
     }
     if (!route.valid) {
       diagnostics.push({ id: edge.id, message: `${route.locked ? '已锁定管路待复核 · ' : ''}${name}：${route.issues.join('、')}` })
     }
-    if ((route.valid && manual) || route.locked) {
+    if (route.locked || (route.valid && (manual || !avoidServiceSpace))) {
       for (const space of serviceSpaces.filter(space => tubeOccupiesVolume(routes[edge.id], space))) {
         diagnostics.push({ id: space.owner, otherId: edge.id, kind: 'service-tube', message: `${space.name}被管路「${name}」占用` })
       }

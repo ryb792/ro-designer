@@ -150,17 +150,19 @@ function PartPanel({ item, onPlacement, onParam, onMove, onRotate, onDelete, onD
 
 function RoutePath({ route, settings = {}, onRoute, workPoint, onWorkPoint, wire }) {
   const manual = Array.isArray(settings.waypoints) && settings.waypoints.length > 0
-  const points = settings.waypoints || route.waypoints || []
+  const points = manual ? settings.waypoints : route.waypoints || []
   const locked = route.locked
+  const hasPorts = Boolean(route.start.position && route.end.position)
 
   function setPoint(index, coordinate, value) {
     onRoute({ ...settings, waypoints: points.map((point, i) => i === index ? point.map((old, j) => j === coordinate ? value : old) : point) })
   }
   function addPoint() {
+    if (!hasPorts) return
     const index = workPoint == null ? points.length : workPoint + 1
     const a = points[index - 1] || route.start.position
     const b = points[index] || route.end.position
-    const middle = a.map((value, i) => Math.round((value + b[i]) / 2 * 10) / 10)
+    const middle = a.map((value, i) => (value + b[i]) / 2)
     const next = points.toSpliced(index, 0, middle)
     onRoute({ ...settings, waypoints: next })
     onWorkPoint(index)
@@ -175,8 +177,8 @@ function RoutePath({ route, settings = {}, onRoute, workPoint, onWorkPoint, wire
     <div className="cad-section-title cad-path-title"><h3>路径</h3><span>{locked ? '已锁定' : manual ? '手动' : '自动'}</span></div>
     {!locked && <div className="cad-panel-actions">
       <button type="button" onClick={auto} disabled={!manual}>{wire ? '恢复自动走线' : '自动布管'}</button>
-      {manual ? <button type="button" onClick={addPoint}>添加路径点</button>
-        : <button type="button" onClick={() => {
+      {manual ? <button type="button" onClick={addPoint} disabled={!hasPorts}>添加路径点</button>
+        : <button type="button" disabled={!hasPorts} onClick={() => {
           if (!points.length) addPoint()
           else { onRoute({ ...settings, waypoints: points }); onWorkPoint(0) }
         }}>手动编辑</button>}

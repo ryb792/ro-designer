@@ -97,6 +97,33 @@ class HydraulicTests(unittest.TestCase):
         result = solver.solve(graph, main.LIB)
         self.assertEqual(result["checks"][0]["detail"], "压力未知")
 
+    def test_zero_tds_reaches_the_end_of_a_steady_flow_path(self):
+        graph = {"nodes": [node("inlet", "inlet", tds_in=0), node("tube", "pipe"),
+                           node("filter", "pp"), node("tap", "faucet", open_pct=100)],
+                 "edges": [connect("inlet", "tube"), connect("tube", "filter"), connect("filter", "tap")]}
+        result = solver.solve(graph, main.LIB)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertGreater(result["summary"]["faucet_flow_lmin"], 0)
+        tap = next(j for j in result["nodes"] if "tap:in" in j["members"])
+        self.assertEqual(tap["tds_ppm"], 0)
+
+    def test_elevated_faucet_does_not_supply_water_back_into_the_system(self):
+        graph = {"nodes": [node("inlet", "inlet", p_in=0.05), node("tube", "pipe", length_m=1,
+                                                                    elevation_change_mm=1000),
+                           node("tap", "faucet", open_pct=100)],
+                 "edges": [connect("inlet", "tube"), connect("tube", "tap")]}
+        result = solver.solve(graph, main.LIB)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["summary"]["faucet_flow_lmin"], 0)
+
+    def test_tank_above_pump_shutoff_head_has_a_zero_flow_equilibrium(self):
+        graph = {"nodes": [node("inlet", "inlet", p_in=0.5), node("pump", "pump", h0=5, p_work=4, q_work=1),
+                           node("tank", "tank", mode="charging", p_now=7)],
+                 "edges": [connect("inlet", "pump"), connect("pump", "tank")]}
+        result = solver.solve(graph, main.LIB)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["summary"]["pump_q_lmin"], 0)
+
     def test_pdf_builds_with_check_rows_and_literal_title(self):
         graph = {"nodes": [node("inlet", "inlet", p_in=2.7), node("outlet", "faucet", open_pct=0),
                            node("switch", "high_switch")], "edges": [connect("inlet", "outlet")]}

@@ -23,7 +23,7 @@ import numpy as np
 from scipy.optimize import root, least_squares
 
 from electrical import solve_electric
-from hydraulic_models import PerformanceCurve, filmtec_osmotic_bar, filmtec_temperature_factor, number
+from hydraulic_models import PerformanceCurve, filmtec_osmotic_bar, filmtec_temperature_factor, number, validate_water_parameters
 
 # ---------- 物性常数（常温常压水，方案 2.0：当常数） ----------
 RHO = 1000.0        # kg/m^3
@@ -169,10 +169,17 @@ class Network:
                 continue
             params = {p["key"]: p.get("default") for p in cdef.get("params", [])}
             params.update(n.get("params") or {})
+            if cdef["model"] != "electrical":
+                try:
+                    validate_water_parameters(params)
+                except ValueError as error:
+                    self.errors.append(f'{cdef["name"]}（{n["id"]}）：{error}')
             self.elems[n["id"]] = Elem(
                 id=n["id"], comp_id=cid, name=cdef["name"], params=params,
                 model=cdef["model"], ports=[p["id"] for p in cdef.get("ports", [])],
             )
+        if self.errors:
+            return
 
         # 1.5) 电路驱动的状态覆盖
         for nid, onoff in (drive.get("pump") or {}).items():
@@ -497,13 +504,14 @@ def _rated_range_warnings(net, pressures, flows, sources):
 # ============================================================
 # 单次水力求解（给定驱动状态）
 # ============================================================
-def _sealed_check_pressures(net, paths, pressure, frozen, previous):
-    """Estimate the pressure floor in a sealed branch filled through a check valve."""
+def _isolated_pressures(net, paths, pressure, frozen, previous):
+    """Recover vented static pressures and pressure floors behind check valves."""
     if not frozen:
-        return set()
+        return set(), set()
     passive = {j: [] for j in frozen}
     checks = {j: [] for j in frozen}
     outlets = set()
+    vents = set()
     for path in paths:
         a, b = path.j_from, path.j_to
         if path.kind == "check":
@@ -517,6 +525,8 @@ def _sealed_check_pressures(net, paths, pressure, frozen, previous):
             passive[b].append((a, elevation))
         else:
             outlets.update((a, b))
+            if path.kind == "orifice" and b == net.atm and a in frozen:
+                vents.add(a)
 
     # An open outlet also prevents an upstream branch from holding pressure
     # if it can discharge through a forward check.
@@ -529,6 +539,7 @@ def _sealed_check_pressures(net, paths, pressure, frozen, previous):
                 pending.append(upstream)
 
     branches = []
+    vented = set()
     remaining = set(frozen)
     while remaining:
         start = remaining.pop()
@@ -541,8 +552,18 @@ def _sealed_check_pressures(net, paths, pressure, frozen, previous):
                     remaining.remove(b)
                     offsets[b] = offsets[a] + change
                     pending.append(b)
-        inputs = [(a, crack + offsets[b]) for b in offsets for a, crack in checks[b] if a not in offsets]
-        if inputs and outlets.isdisjoint(offsets):
+        air_heads = [-offsets[j] for j in offsets if j in vents]
+        if air_heads:
+            # An open outlet can establish gauge pressure without supplying
+            # water. Inconsistent outlet elevations cannot define one head.
+            if max(air_heads) - min(air_heads) <= 1e-7:
+                for j, offset in offsets.items():
+                    pressure[j] = air_heads[0] + offset
+                vented.update(offsets)
+        elif outlets.isdisjoint(offsets):
+            inputs = [(a, crack + offsets[b]) for b in offsets for a, crack in checks[b] if a not in offsets]
+            if not inputs:
+                continue
             branches.append((offsets, inputs))
 
     inferred = set()
@@ -552,7 +573,7 @@ def _sealed_check_pressures(net, paths, pressure, frozen, previous):
         for offsets, inputs in branches:
             heads = [previous[net.junctions[j].id] - offset for j, offset in offsets.items()
                      if net.junctions[j].id in previous]
-            heads.extend(pressure[a] - drop for a, drop in inputs if math.isfinite(pressure[a]))
+            heads.extend(pressure[a] - drop for a, drop in inputs if a not in vented and math.isfinite(pressure[a]))
             if not heads:
                 continue
             head = max(heads)
@@ -565,7 +586,7 @@ def _sealed_check_pressures(net, paths, pressure, frozen, previous):
             changed = True
         if not changed:
             break
-    return inferred
+    return inferred, vented
 
 
 def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
@@ -661,7 +682,9 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
             osmotic = filmtec_osmotic_bar(feed_tds_by_path[pa.id][0], temperature, pa.params['rej'], recovery)
             avg_channel_loss = (p[pa.j_from] - p[pa.params['conc_j']]) / 2
             return osmotic + q / (pa.params['a'] * tcf_ratio) + avg_channel_loss - dp_actual
-        if (dynamic and pa.kind in ('orifice', 'pump')) or (pa.kind == 'pump' and pa.params.get('curve')):
+        if pa.kind in ('orifice', 'pump'):
+            # Atmosphere is a vent, not a water source. An energized RO booster
+            # can also be held at zero flow by pressure above its shutoff head.
             return min(q, dp_model(pa, q, eps) - dp_actual)
         return dp_model(pa, q, eps) - dp_actual
 
@@ -841,12 +864,13 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     summary = _summary(net, p, q_vals, tds_map)
     if filmtec_conditions and summary['recovery_pct'] > 80:
         warn.append('RO 膜回收率超过低回收率近似范围，水质与流量属于外推估计。')
-    static = _sealed_check_pressures(net, all_paths, p, frozen_j, previous_pressure or {})
+    static, vented = _isolated_pressures(net, all_paths, p, frozen_j, previous_pressure or {})
+    restored = static | vented
+    # Keep static-only ports out of the flow and TDS calculations.
+    live_active.extend(sorted(restored))
     if static:
-        # Keep static-only ports out of the flow and TDS calculations.
-        live_active.extend(sorted(static))
         warn.append("止逆阀后的封闭支路显示感压下界，已知受压状态可保留至支路重新出水。")
-    if frozen_j - static:
+    if frozen_j - restored:
         warn.append("部分隔离水段没有可计算的压力边界，压力未知（N/A）。")
     checks = _checks(net, p, summary, static)
 
@@ -855,7 +879,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
            "elements": elems_out, "summary": summary,
            "residual_max": last_hard_res}
     return res, {"net": net, "p": p, "live": live_active, "q_vals": q_vals,
-                 "frozen_j": frozen_j - static, "static_pressure": static, "tds_map": tds_map}
+                 "frozen_j": frozen_j - restored, "static_pressure": static, "tds_map": tds_map}
 
 
 # ============================================================
@@ -1080,12 +1104,11 @@ def _build_control_result(mode, elec, net, p, graph, lib, hp=None, lp=None,
         for ld in elec["loads"]]
     out["load_state"] = elec["load_state"]
     if elec["sources"] and elec["supply_max_a"] is not None:
+        group_checks = [group["ok"] for group in elec["supply_capacity"]]
         out["capacity"] = {"total_a": elec["total_current_a"],
                            "max_a": elec["supply_max_a"],
-                           "ok": elec["total_current_a"] <= elec["supply_max_a"]}
-        if not out["capacity"]["ok"]:
-            out["warnings"].append(
-                f"电源容量不足：负载合计 {elec['total_current_a']} A > 电源最大 {elec['supply_max_a']} A，实际会欠压/过载")
+                           "ok": False if False in group_checks else None if None in group_checks else True,
+                           "groups": elec["supply_capacity"]}
 
     # 开关触点状态表
     if internals:
@@ -1180,28 +1203,33 @@ def _propagate_tds(net: Network, p, q_vals, live, *, strict=False) -> dict:
             cdef = next((c for c in net.lib["components"] if c["id"] == e.comp_id), None)
             removal_of_path[qi] = float(cdef.get("tds_removal", 0.0)) if cdef else 0.0
 
-    fixed_src = {}
     net_flow = _junction_flows(net, q_vals)
-    tank_sources = {}
-    for eid, e in net.elems.items():
+    sources = {}
+    stagnant = {}
+    for e in net.elems.values():
         if e.comp_id == "inlet":
             j = e.junc_of_port.get("out")
-            # A pressure boundary receiving reverse flow is a sink. It does not
-            # replace the TDS of the water arriving from the tank or another feed.
-            if j is not None and (not strict or net_flow[j] < -1e-9):
-                tds = e.params.get("tds_in", 300.0)
-                fixed_src[j] = None if strict and tds is None else float(tds)
+            tds = e.params.get("tds_in", 300.0)
+            if j is not None and not strict and abs(net_flow[j]) <= 1e-9:
+                stagnant[j] = tds
         elif e.comp_id == "tank" and e.params.get("mode", "charging") == "charging":
-            # 桶只在净放水时向该接点提供桶内水；正在充桶时接点 TDS 由进流水决定。
             j = e.junc_of_port.get("in")
-            if j is not None and net_flow[j] < -1e-9:
-                tds = e.params.get("tds_tank", 12.0)
-                tank_sources[j] = (-net_flow[j], None if strict and tds is None else float(tds))
+            tds = e.params.get("tds_tank", 12.0)
+        else:
+            continue
+        # The boundary contributes only its actual net inflow. A tee at an
+        # inlet can also receive other water, or send water back to the inlet.
+        if j is not None and net_flow[j] < -1e-9:
+            if j in sources and sources[j][1] != tds:
+                tds = None  # A common boundary cannot distinguish source shares.
+            sources[j] = (-net_flow[j], tds)
 
-    est = {ji: fixed_src.get(ji) for ji in live}   # None = 未知（不回退 300）
+    source_flow = {j: q for j, (q, tds) in sources.items() if tds is not None}
+    source_salt = {j: q * tds for j, (q, tds) in sources.items() if tds is not None}
+    est = {j: sources[j][1] if j in sources else stagnant.get(j) for j in live}
     for _ in range(300):
-        aq = {j: flow for j, (flow, tds) in tank_sources.items() if tds is not None}
-        aqt = {j: flow * tds for j, (flow, tds) in tank_sources.items() if tds is not None}
+        aq = source_flow.copy()
+        aqt = source_salt.copy()
         for qi, pa in enumerate(net.paths):
             q = q_vals[qi]
             if abs(q) <= 1e-12:
@@ -1226,33 +1254,29 @@ def _propagate_tds(net: Network, p, q_vals, live, *, strict=False) -> dict:
                 # 反渗时产水回流已在进膜节点混合，由浓水通道带走。
                 t_out = t_src + max(qp, 0.0) * (t_src - tp) / qc
             else:
-                t_out = t_src * (1.0 - rej)
+                t_out = t_src * (1.0 - rej) if q > 0 else t_src
             aq[dst_j] = aq.get(dst_j, 0.0) + abs(q)
             aqt[dst_j] = aqt.get(dst_j, 0.0) + abs(q) * t_out
         new_est = {}
         for ji in live:
-            if ji in fixed_src:
-                new_est[ji] = fixed_src[ji]
-            elif aq.get(ji, 0.0) > 1e-12:
+            if aq.get(ji, 0.0) > 1e-12:
                 new_est[ji] = aqt[ji] / aq[ji]
             else:
                 new_est[ji] = est.get(ji)   # 保持未知，不编造数值
         diff = 0.0
         for ji in live:
             a, b = est.get(ji), new_est.get(ji)
-            if a is None and b is None:
+            if a is None or b is None:
+                if a is not b:
+                    diff = math.inf
                 continue
-            if strict and (a is None or b is None):
-                diff = math.inf
-                continue
-            diff = max(diff, abs((a or 0.0) - (b or 0.0)))
+            diff = max(diff, abs(a - b))
         est = new_est
         if diff < 1e-10:
             break
-    if strict:
+    unknown = {j for j, (_, tds) in sources.items() if tds is None}
+    if unknown:
         # A known stream mixed with any unknown contributing stream is still unknown.
-        unknown = {j for j, value in fixed_src.items() if value is None and net_flow[j] < -1e-9}
-        unknown.update(j for j, (_, tds) in tank_sources.items() if tds is None)
         adjacency = {}
         for path, q in zip(net.paths, q_vals, strict=True):
             if abs(q) > 1e-9:
