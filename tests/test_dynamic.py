@@ -134,7 +134,8 @@ class DynamicAcceptanceTests(unittest.TestCase):
                                         tds_ppm=12, contacts={"n9": False}, events=events))
         start, end = result["samples"][0], result["samples"][-1]
         during = self.sample(result, 2, "after")
-        self.assertIsNone(during["switches"]["n9"]["pressure_bar"])
+        self.assertAlmostEqual(during["switches"]["n9"]["pressure_bar"], 2.45, places=6)
+        self.assertTrue(during["switches"]["n9"]["pressure_lower_bound"])
         self.assertFalse(during["switches"]["n9"]["contact"])
         self.assertTrue(during["valves"]["n24"])
         self.assertFalse(during["pumps"]["n6"])
@@ -149,6 +150,31 @@ class DynamicAcceptanceTests(unittest.TestCase):
         self.assertAlmostEqual(loss, result["totals"]["waste_l"], delta=0.001)
         self.assertAlmostEqual(loss, result["totals"]["flush_l"], delta=0.001)
         self.assertAlmostEqual(end["tank_tds_ppm"], 12, places=7)
+        self.assertAlmostEqual(end["switches"]["n9"]["pressure_bar"], 2.45, places=6)
+        self.assertLess(end["tank_pressure_bar"], start["tank_pressure_bar"])
+        self.assert_water_balance(result)
+
+    def test_check_valve_can_charge_closed_faucet_branch_and_trip_high_switch(self):
+        graph = pure_flush_graph(冲洗阀开=False)
+        result = self.completed(request(graph, 85, pressure_bar=2.5, capacity_l=1.2,
+                                        contacts={"n9": True}, events=[event(40, "n14", "open_pct", 100),
+                                                                        event(45, "n14", "open_pct", 0)]))
+        stop = self.event_time(result, "pump_stop", "n6")
+        before = self.sample(result, stop, "before")
+        after = self.sample(result, stop, "after")
+        self.assertGreater(stop, 0)
+        self.assertLess(stop, 40)
+        self.assertAlmostEqual(before["tank_pressure_bar"], 2.55, delta=0.002)
+        self.assertAlmostEqual(before["switches"]["n9"]["pressure_bar"], 2.5, delta=0.002)
+        self.assertTrue(after["switches"]["n9"]["pressure_lower_bound"])
+        self.assertEqual(after["flows_lmin"]["faucet"], 0)
+        self.assertFalse(after["switches"]["n9"]["contact"])
+        draw = self.sample(result, 40, "after")
+        self.assertFalse(draw["switches"]["n9"].get("pressure_lower_bound", False))
+        self.assertGreater(draw["flows_lmin"]["faucet"], 0)
+        restart = next(e["time_s"] for e in result["events"] if e["kind"] == "pump_start" and e["time_s"] >= 40)
+        self.assertLess(restart, 45)
+        self.assertTrue(self.sample(result, restart, "after")["pumps"]["n6"])
         self.assert_water_balance(result)
 
     def test_t09_concurrent_draw_and_flush_respects_wiring_and_split_flows(self):

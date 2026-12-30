@@ -42,13 +42,14 @@ def next_contact(sense, previous):
     p = sense["pressure_bar"]
     if p is None:
         return previous
+    lower_bound = sense.get("pressure_lower_bound", False)
     if sense["type"] == "high_switch":
         if p >= sense["p_off"] - PRESSURE_TOL:
             return False
-        if p <= sense["p_on"] + PRESSURE_TOL:
+        if p <= sense["p_on"] + PRESSURE_TOL and not lower_bound:
             return True
     else:
-        if p <= sense["p_off"] + PRESSURE_TOL:
+        if p <= sense["p_off"] + PRESSURE_TOL and not lower_bound:
             return False
         if p >= sense["p_on"] - PRESSURE_TOL:
             return True
@@ -133,9 +134,13 @@ class Simulation:
         try:
             drive_contacts = {cid: value if value is not None else True for cid, value in contacts.items()}
             transport = self.quality_settings is not None
+            # Only committed snapshots retain pressure. Predictor and event
+            # localization probes may inspect pressures that were never reached.
+            previous_pressure = self.snapshot["warm_start"][0] if self.snapshot else None
             snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id, warm,
                                           transport=transport, capture_edge_flows=self.capture_edge_flows,
-                                          time_s=self.time, timer_started=self.electrical_timers)
+                                          time_s=self.time, timer_started=self.electrical_timers,
+                                          previous_pressure=previous_pressure)
             if state.volume_l == 0 and not left_empty and snapshot["flows_lmin"]["tank"] <= FLOW_TOL:
                 # The collapsed bladder can absorb water above its precharge pressure,
                 # but it cannot supply the negative flow of this pressure-boundary probe.
@@ -143,7 +148,8 @@ class Simulation:
                 snapshot = dynamic_hydraulics(self.graph, self.lib, drive_contacts, self.tank_id,
                                               snapshot["warm_start"], transport=transport,
                                               capture_edge_flows=self.capture_edge_flows,
-                                              time_s=self.time, timer_started=self.electrical_timers)
+                                              time_s=self.time, timer_started=self.electrical_timers,
+                                              previous_pressure=previous_pressure)
                 port_pressure = snapshot["tank_port_pressure_bar"]
                 if port_pressure is not None and port_pressure > self.model.precharge_bar + PRESSURE_TOL:
                     raise StopSimulation("tank_boundary", "空桶入口压力高于预充表压，但没有可行的充水解", self.tank_id)
@@ -169,7 +175,7 @@ class Simulation:
             following = {cid: next_contact(sense, contacts[cid]) for cid, sense in snapshot["switches"].items()}
             unknown = next((cid for cid in following if following[cid] is None), None)
             if unknown is not None:
-                raise StopSimulation("contact_initial_state", f"开关 {unknown} 的感压节点未知或处于迟滞带，请指定初始触点", unknown)
+                raise StopSimulation("contact_initial_state", f"开关 {unknown} 的感压不足以判断初始状态，请指定初始触点", unknown)
             if contacts == following:
                 break
             contacts = following

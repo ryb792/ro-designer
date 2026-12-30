@@ -497,8 +497,80 @@ def _rated_range_warnings(net, pressures, flows, sources):
 # ============================================================
 # 单次水力求解（给定驱动状态）
 # ============================================================
+def _sealed_check_pressures(net, paths, pressure, frozen, previous):
+    """Estimate the pressure floor in a sealed branch filled through a check valve."""
+    if not frozen:
+        return set()
+    passive = {j: [] for j in frozen}
+    checks = {j: [] for j in frozen}
+    outlets = set()
+    for path in paths:
+        a, b = path.j_from, path.j_to
+        if path.kind == "check":
+            if b in frozen:
+                checks[b].append((a, path.params["crack"]))
+            if a in frozen and b not in frozen:
+                outlets.add(a)
+        elif path.kind in ("kq2", "pipe") and a in frozen and b in frozen:
+            elevation = path.params.get("elevation_bar", 0.0)
+            passive[a].append((b, -elevation))
+            passive[b].append((a, elevation))
+        else:
+            outlets.update((a, b))
+
+    # An open outlet also prevents an upstream branch from holding pressure
+    # if it can discharge through a forward check.
+    pending = list(outlets & frozen)
+    while pending:
+        j = pending.pop()
+        for upstream, _ in passive[j] + checks[j]:
+            if upstream in frozen and upstream not in outlets:
+                outlets.add(upstream)
+                pending.append(upstream)
+
+    branches = []
+    remaining = set(frozen)
+    while remaining:
+        start = remaining.pop()
+        offsets = {start: 0.0}
+        pending = [start]
+        while pending:
+            a = pending.pop()
+            for b, change in passive[a]:
+                if b in remaining:
+                    remaining.remove(b)
+                    offsets[b] = offsets[a] + change
+                    pending.append(b)
+        inputs = [(a, crack + offsets[b]) for b in offsets for a, crack in checks[b] if a not in offsets]
+        if inputs and outlets.isdisjoint(offsets):
+            branches.append((offsets, inputs))
+
+    inferred = set()
+    # Each pass can transmit a pressure floor through the next check in series.
+    for _ in branches:
+        changed = False
+        for offsets, inputs in branches:
+            heads = [previous[net.junctions[j].id] - offset for j, offset in offsets.items()
+                     if net.junctions[j].id in previous]
+            heads.extend(pressure[a] - drop for a, drop in inputs if math.isfinite(pressure[a]))
+            if not heads:
+                continue
+            head = max(heads)
+            first = next(iter(offsets))
+            if first in inferred and head <= pressure[first]:
+                continue
+            for j, offset in offsets.items():
+                pressure[j] = head + offset
+            inferred.update(offsets)
+            changed = True
+        if not changed:
+            break
+    return inferred
+
+
 def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
-                     tds_in_default: float = 300.0, *, dynamic=False, warm_start=None, transport=False):
+                     tds_in_default: float = 300.0, *, dynamic=False, warm_start=None, transport=False,
+                     previous_pressure=None):
     """返回 (result, internals)。internals=None 表示求解失败。"""
     net = Network(graph, lib, drive)
     if transport:
@@ -507,6 +579,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     if net.errors:
         return _err(" ".join(net.errors), warn), None
 
+    all_paths = tuple(net.paths)
     used = set()
     for pa in net.paths:
         used.add(pa.j_from)
@@ -715,8 +788,6 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     while True:
         frozen_j, frozen_paths = analyze_components()
         if frozen_paths:
-            warn.append(f"检测到无源死水区（泵断电/阀门隔离后的封闭水段）：{len(frozen_paths)} 条路径无流动，"
-                        "该区段压力不确定（N/A）。")
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in frozen_paths]
             continue
         sources = _water_sources(net, tds_in_default, dynamic)
@@ -743,7 +814,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
         p, q_vals, err, last_hard_res = solve_core()
         if err:
             return _err(err, warn), None
-        # 移除已关闭的止逆阀后重新识别被隔离的水段，避免输出无解的残留压力。
+        # 关闭的止逆阀不参与流量求解。封闭支路的静压另行估算。
         newly_closed = []
         for qi, pa in enumerate(net.paths):
             if pa.kind != "check":
@@ -755,7 +826,7 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
             closed_names = "、".join(
                 (net.elems.get(net.paths[qi].id.split(":")[0]).name or net.paths[qi].id)
                 for qi in newly_closed if net.paths[qi].id.split(":")[0] in net.elems)
-            warn.append(f"止逆阀被下游压力顶住关死（不导通）：{closed_names}")
+            warn.append(f"止逆阀当前无流量：{closed_names}")
             net.paths = [pa for qi, pa in enumerate(net.paths) if qi not in set(newly_closed)]
             continue
         break
@@ -770,21 +841,28 @@ def _solve_hydraulic(graph: dict, lib: dict, drive: dict | None,
     summary = _summary(net, p, q_vals, tds_map)
     if filmtec_conditions and summary['recovery_pct'] > 80:
         warn.append('RO 膜回收率超过低回收率近似范围，水质与流量属于外推估计。')
-    checks = _checks(net, p, summary)
+    static = _sealed_check_pressures(net, all_paths, p, frozen_j, previous_pressure or {})
+    if static:
+        # Keep static-only ports out of the flow and TDS calculations.
+        live_active.extend(sorted(static))
+        warn.append("止逆阀后的封闭支路显示感压下界，已知受压状态可保留至支路重新出水。")
+    if frozen_j - static:
+        warn.append("部分隔离水段没有可计算的压力边界，压力未知（N/A）。")
+    checks = _checks(net, p, summary, static)
 
     res = {"ok": True, "warnings": warn, "checks": checks,
-           "nodes": _nodes_out(net, live_active, p, tds_map, frozen=frozen_j),
+           "nodes": _nodes_out(net, live_active, p, tds_map),
            "elements": elems_out, "summary": summary,
            "residual_max": last_hard_res}
     return res, {"net": net, "p": p, "live": live_active, "q_vals": q_vals,
-                 "frozen_j": frozen_j, "tds_map": tds_map}
+                 "frozen_j": frozen_j - static, "static_pressure": static, "tds_map": tds_map}
 
 
 # ============================================================
 # 顶层：水-电耦合控制迭代
 # ============================================================
 def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transport=False, capture_edge_flows=False,
-                       time_s=None, timer_started=None):
+                       time_s=None, timer_started=None, previous_pressure=None):
     """Solve one hydraulic snapshot with contacts held in their supplied positions.
 
     Dynamics owns contact transitions. Holding them here gives its event locator
@@ -799,7 +877,7 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transp
             if load["wired"]:
                 drive.setdefault(group_of[load["comp_id"]], {})[load["id"]] = load["powered"]
     result, raw = _solve_hydraulic(graph, lib, drive, 0.0, dynamic=True, warm_start=warm_start,
-                                   transport=transport)
+                                   transport=transport, previous_pressure=previous_pressure)
     if raw is None:
         raise ValueError(result["error"])
 
@@ -825,8 +903,11 @@ def dynamic_hydraulics(graph, lib, contacts, tank_id, warm_start=None, *, transp
             flow_by_component[eid] = -float(net_flow[j])
             flows["inlet"] += flow_by_component[eid]
         elif e.comp_id in ("high_switch", "low_switch"):
-            switches[eid] = {"pressure_bar": active_pressure.get(e.junc_of_port.get("in")),
+            sensor = e.junc_of_port.get("in")
+            switches[eid] = {"pressure_bar": active_pressure.get(sensor),
                              "type": e.comp_id, "p_on": float(e.params["p_on"]), "p_off": float(e.params["p_off"])}
+            if sensor in raw.get("static_pressure", set()):
+                switches[eid]["pressure_lower_bound"] = True
         elif e.comp_id == "pump":
             pumps[eid] = bool(e.params.get("on", True))
         elif e.comp_id in ("solenoid_inlet", "flush_valve_2way", "flush_kit"):
@@ -889,6 +970,7 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
     pump_e, inlet_e, flush_e = {}, {}, {}   # elem_id -> bool（电路驱动）
     last_sig = None
     res, internals, elec = None, None, None
+    previous_pressure = {}
     oscillating = True
 
     for _it in range(12):
@@ -899,7 +981,8 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
             drive["inlet"] = inlet_e
         if flush_e:
             drive["flush"] = flush_e
-        res, internals = _solve_hydraulic(graph, lib, drive or None, tds_in_default)
+        res, internals = _solve_hydraulic(graph, lib, drive or None, tds_in_default,
+                                          previous_pressure=previous_pressure)
         if internals is None:
             # 水力求解失败：控制层无法继续，直接返回失败
             res["control"] = {"mode": "circuit", "loads": [], "switches": [], "actions": []}
@@ -909,6 +992,9 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
         # （如泵断电后高压开关腔被逆止阀锁死、龙头关死成死端）时，保持上一轮记忆
         frozen_j = internals.get("frozen_j", set())
         live_set = set(internals.get("live", []))
+        static_pressure = internals.get("static_pressure", set())
+        previous_pressure = {internals["net"].junctions[j].id: float(internals["p"][j])
+                             for j in live_set if math.isfinite(internals["p"][j])}
         for eid, e in internals["net"].elems.items():
             contacts_at_switch = contact_memory.get(e.comp_id)
             if contacts_at_switch is None:
@@ -924,14 +1010,14 @@ def solve(graph: dict, lib: dict, tds_in_default: float = 300.0) -> dict:
                 p_on = float(e.params.get("p_on", 2.0))
                 if p_val >= p_off:
                     hp_closed[eid] = False
-                elif p_val <= p_on:
+                elif p_val <= p_on and j not in static_pressure:
                     hp_closed[eid] = True
                 else:
                     hp_closed[eid] = prev
             elif e.comp_id == "low_switch":
                 p_off = float(e.params.get("p_off", 0.5))
                 p_on = float(e.params.get("p_on", 0.8))
-                if p_val <= p_off:
+                if p_val <= p_off and j not in static_pressure:
                     lp_closed[eid] = False
                 elif p_val >= p_on:
                     lp_closed[eid] = True
@@ -1265,8 +1351,7 @@ def edge_flows(net, q_vals):
     return projected
 
 
-def _nodes_out(net: Network, live: list, p, tds_map, frozen=None) -> list:
-    frozen = frozen or set()
+def _nodes_out(net: Network, live: list, p, tds_map) -> list:
     out = []
     for ji in live:
         j = net.junctions[ji]
@@ -1275,14 +1360,13 @@ def _nodes_out(net: Network, live: list, p, tds_map, frozen=None) -> list:
             el = net.elems.get(nid)
             if el:
                 parts.append(f"{el.name}·{port}")
-        is_frozen = ji in frozen
         tds_v = tds_map.get(ji)
         out.append({
             "junction": j.id,
             "label": " / ".join(parts) if parts else j.id,
             "members": [f"{n}:{pt}" for (n, pt) in j.members],
-            "pressure_bar": None if is_frozen else round(float(p[ji]), 4),
-            "tds_ppm": None if (is_frozen or tds_v is None) else round(float(tds_v), 1),
+            "pressure_bar": round(float(p[ji]), 4),
+            "tds_ppm": None if tds_v is None else round(float(tds_v), 1),
             "is_boundary": j.is_boundary,
         })
     return out
@@ -1352,7 +1436,7 @@ def _summary(net: Network, p, q_vals, tds_map) -> dict:
     }
 
 
-def _checks(net: Network, p, summary) -> list:
+def _checks(net: Network, p, summary, static_pressure=frozenset()) -> list:
     checks = []
     for eid, e in net.elems.items():
         if e.comp_id in ("high_switch", "low_switch"):
@@ -1360,6 +1444,15 @@ def _checks(net: Network, p, summary) -> list:
             if j is None or not math.isfinite(p[j]):
                 checks.append({"element": eid, "name": e.name, "detail": "压力未知",
                                "state": "无可计算的连接压力，无法判断触点状态", "triggered": False})
+                continue
+            if j in static_pressure:
+                pv = float(p[j])
+                trip = float(e.params["p_off"])
+                triggered = e.comp_id == "high_switch" and pv >= trip
+                checks.append({"element": eid, "name": e.name,
+                               "detail": f"静压下界 {pv:.2f} bar / 断开值 {trip:g} bar",
+                               "state": "达到高压断开值" if triggered else "按可确定的感压阈值和触点记忆判断",
+                               "triggered": triggered})
                 continue
         if e.comp_id == "high_switch":
             j = e.junc_of_port.get("in")

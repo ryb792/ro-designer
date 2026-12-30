@@ -81,6 +81,22 @@ class HydraulicTests(unittest.TestCase):
         self.assertEqual(result["checks"][0]["detail"], "压力未知")
         json.dumps(result, allow_nan=False)
 
+    def test_closed_branch_pressure_respects_check_direction_and_pipe_elevation(self):
+        graph = {"nodes": [node("supply", "inlet", p_in=3), node("check", "check_valve", crack_p=0.05),
+                           node("pipe", "pipe", elevation_change_mm=1000), node("switch", "high_switch"),
+                           node("tap", "faucet", open_pct=0)],
+                 "edges": [connect("supply", "check"), connect("check", "pipe"),
+                           connect("pipe", "switch"), connect("switch", "tap")]}
+        result = solver.solve(graph, main.LIB)
+        sensor = next(j for j in result["nodes"] if "switch:in" in j["members"])
+        self.assertAlmostEqual(sensor["pressure_bar"], 3 - 0.05 - 0.0981, places=3)
+        self.assertIsNone(sensor["tds_ppm"])
+        self.assertTrue(result["checks"][0]["triggered"])
+        graph["edges"][0]["to_port"] = "out"
+        graph["edges"][1]["from_port"] = "in"
+        result = solver.solve(graph, main.LIB)
+        self.assertEqual(result["checks"][0]["detail"], "压力未知")
+
     def test_pdf_builds_with_check_rows_and_literal_title(self):
         graph = {"nodes": [node("inlet", "inlet", p_in=2.7), node("outlet", "faucet", open_pct=0),
                            node("switch", "high_switch")], "edges": [connect("inlet", "outlet")]}
