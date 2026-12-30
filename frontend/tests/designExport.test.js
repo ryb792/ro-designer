@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { materialCsv, needsViews, parseDesignFile } from '../src/designExport.js'
+import { materialCsv, needsViews, parseDesignFile, schematicViewNodes } from '../src/designExport.js'
 import { newSimulationRun, restoreSimulationRuns, sameSimulationGraph, simulationFileCount } from '../src/simulationHistory.js'
 
 test('view selection follows the selected files and chapters', () => {
@@ -8,6 +8,20 @@ test('view selection follows the selected files and chapters', () => {
   assert.equal(needsViews(['pdf'], ['assembly']), true)
   assert.equal(needsViews(['project', 'views'], []), true)
   assert.equal(needsViews(['project'], ['assembly']), false)
+})
+
+test('single-layer sheets retain shared components and omit unrelated cards and hidden nodes', () => {
+  const component = (id, ports, hidden = false) => ({ id, hidden, position: { x: 10, y: 30 },
+    data: { compDef: { ports } } })
+  const water = component('filter', [{}])
+  const electric = component('power', [{ elec: true }])
+  const shared = component('pump', [{}, { elec: true }])
+  const bracket = component('bracket', [])
+  const nodes = [water, electric, shared, bracket, component('hidden', [{}], true)]
+  assert.deepEqual(schematicViewNodes(nodes, 'combined'), [water, electric, shared, bracket])
+  assert.deepEqual(schematicViewNodes(nodes, 'water'), [water, shared])
+  assert.deepEqual(schematicViewNodes(nodes, 'electric'), [electric, shared])
+  assert.deepEqual(schematicViewNodes([water], 'electric'), [])
 })
 
 test('exported project data and older saved projects restore the same design graph', () => {

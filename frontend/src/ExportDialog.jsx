@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { EXPORT_FILES, REPORT_SECTIONS, REPORT_VIEWS, needsViews } from './designExport.js'
+import { EXPORT_FILES, REPORT_SECTIONS, REPORT_VIEWS, SCHEMATIC_VIEWS, needsViews } from './designExport.js'
 import { runTimeLabel, simulationFileCount, simulationKindLabel, simulationModeLabel } from './simulationHistory.js'
 import './exportDialog.css'
 
@@ -11,30 +11,36 @@ function CheckOptions({ items, selected, onChange, unavailable = [] }) {
     {items.map(([key, label]) => <label key={key} className="export-choice">
       <input type="checkbox" checked={selected.includes(key)} aria-label={label}
         disabled={unavailable.includes(key)} onChange={event => onChange(update(selected, key, event.target.checked))} />
-      <span>{label}{unavailable.includes(key) && <small>尚无结果</small>}</span>
+      <span>{label}{unavailable.includes(key) && <small>无可导出内容</small>}</span>
     </label>)}
   </div>
 }
 
-export default function ExportDialog({ title, simulationRuns, preferredRunId, onClose, onExport, busy, error }) {
+export default function ExportDialog({ title, simulationRuns, preferredRunId, unavailableSchematicViews, onClose, onExport, busy, error }) {
   const dialog = useRef(null)
   const hasResult = simulationRuns.length > 0
   const available = EXPORT_FILES.map(([key]) => key).filter(key => key !== 'simulation' || hasResult)
+  const unavailableSections = [...(hasResult ? [] : ['simulation']),
+    ...(unavailableSchematicViews.includes('combined') ? ['schematic'] : [])]
   const [files, setFiles] = useState(available)
-  const [sections, setSections] = useState(REPORT_SECTIONS.map(([key]) => key).filter(key => key !== 'simulation' || hasResult))
+  const [sections, setSections] = useState(() => REPORT_SECTIONS.map(([key]) => key)
+    .filter(key => !unavailableSections.includes(key) && key !== 'hydraulic' && key !== 'electrical'))
   const [views, setViews] = useState(['iso'])
+  const [schematicViews, setSchematicViews] = useState(['combined'])
   const [meta, setMeta] = useState({ title, author: '', revision: '', notes: '' })
   const [runIds, setRunIds] = useState(() => hasResult
     ? [simulationRuns.find(run => run.id === preferredRunId)?.id || simulationRuns[0].id] : [])
   const showSections = files.includes('pdf')
   const showViews = needsViews(files, sections)
+  const showSchematicViews = showSections && sections.includes('schematic')
   const exportRuns = files.includes('simulation')
   const showRuns = exportRuns || (showSections && sections.includes('simulation'))
   const chosenRuns = simulationRuns.filter(run => runIds.includes(run.id))
   const count = files.filter(key => key !== 'views' && key !== 'simulation').length
     + (files.includes('views') ? views.length : 0) + (exportRuns ? simulationFileCount(chosenRuns) : 0)
   const needsRun = showRuns && chosenRuns.length === 0
-  const valid = count > 0 && (!showSections || sections.length > 0) && (!showViews || views.length > 0) && !needsRun
+  const valid = count > 0 && (!showSections || sections.length > 0) && (!showViews || views.length > 0)
+    && (!showSchematicViews || schematicViews.length > 0) && !needsRun
 
   useEffect(() => {
     const element = dialog.current
@@ -49,6 +55,7 @@ export default function ExportDialog({ title, simulationRuns, preferredRunId, on
       files: selection(EXPORT_FILES, files),
       sections: selection(REPORT_SECTIONS, sections),
       views: showViews ? selection(REPORT_VIEWS, views) : [],
+      schematicViews: showSchematicViews ? selection(SCHEMATIC_VIEWS, schematicViews) : [],
       runIds: showRuns ? chosenRuns.map(run => run.id) : [],
       ...meta, title: meta.title.trim() || title,
     })
@@ -57,7 +64,7 @@ export default function ExportDialog({ title, simulationRuns, preferredRunId, on
     onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
     <form onSubmit={onSubmit}>
       <header className="export-header">
-        <div><h2 id="export-heading">导出设计资料</h2><p>按收件人的用途勾选文件、PDF 章节和三维视图。</p></div>
+        <div><h2 id="export-heading">导出设计资料</h2><p>选择文件、PDF 章节和要放入报告的视图。</p></div>
         <button type="button" aria-label="关闭导出窗口" onClick={onClose} disabled={busy}>×</button>
       </header>
       <div className="export-body">
@@ -82,7 +89,13 @@ export default function ExportDialog({ title, simulationRuns, preferredRunId, on
         {showSections && <fieldset disabled={busy}>
           <legend>PDF 章节</legend>
           <CheckOptions items={REPORT_SECTIONS} selected={sections} onChange={setSections}
-            unavailable={hasResult ? [] : ['simulation']} />
+            unavailable={unavailableSections} />
+        </fieldset>}
+        {showSchematicViews && <fieldset disabled={busy}>
+          <legend>原理图视图</legend>
+          <CheckOptions items={SCHEMATIC_VIEWS} selected={schematicViews} onChange={setSchematicViews}
+            unavailable={unavailableSchematicViews} />
+          <p className="export-run-note">保留画布摆位和流向。单层图只显示该层的元件和连线，各图独立选择 A4 横版或竖版。</p>
         </fieldset>}
         {showRuns && <fieldset className="export-runs" disabled={busy}>
           <legend>选择仿真结果</legend>

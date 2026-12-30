@@ -5,14 +5,20 @@ export const EXPORT_FILES = [
   ['bom', '材料清单 CSV'], ['views', '三维视图 PNG'], ['simulation', '仿真结果文件'],
 ]
 export const REPORT_SECTIONS = [
-  ['overview', '方案总览'], ['assembly', '三维装配'], ['hydraulic', '水路原理图与接口'],
-  ['electrical', '电气接线图与端子'], ['components', '元件参数与装配尺寸'],
+  ['overview', '方案总览'], ['assembly', '三维装配'], ['schematic', '画布原理图'],
+  ['hydraulic', '分段水路与接口表'], ['electrical', '分组接线与端子表'], ['components', '元件参数与装配尺寸'],
   ['tubes', '裁管清单'], ['checks', '装配与锁定检查'], ['simulation', '仿真结果'],
   ['bom', '材料与预算'],
 ]
+export const SCHEMATIC_VIEWS = [['combined', '水电总图'], ['water', '水路图'], ['electric', '电路图']]
 export const REPORT_VIEWS = [
   ['iso', '等轴总览'], ['front', '正视'], ['top', '俯视'], ['right', '右视'], ['current', '当前角度'],
 ]
+
+export function schematicViewNodes(nodes, view) {
+  return nodes.filter(node => !node.hidden && (view === 'combined' ||
+    node.data.compDef.ports.some(port => Boolean(port.elec) === (view === 'electric'))))
+}
 
 export function needsViews(files, sections) {
   return files.includes('views') || (files.includes('pdf') && sections.includes('assembly'))

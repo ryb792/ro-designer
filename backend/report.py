@@ -14,14 +14,14 @@ from xml.sax.saxutils import escape
 
 from PIL import Image as PillowImage
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont, TTFError
-from reportlab.platypus import (CondPageBreak, Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,
-                                Spacer, Table, TableStyle)
+from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, Image, KeepTogether, NextPageTemplate,
+                                PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle)
 
 from report_diagrams import build_schematic
 from report_dynamic_charts import dynamic_chart_rows
@@ -57,11 +57,19 @@ TEAL_WASH = colors.HexColor("#EDF7F5")
 CAUTION = colors.HexColor("#874820")
 
 BODY_WIDTH = 177 * mm
+SIDE_MARGIN = 14 * mm
+TOP_MARGIN = 23 * mm
+BOTTOM_MARGIN = 20 * mm
+FRAME_PADDING = 6
+PAGE_SIZES = {"portrait": A4, "landscape": landscape(A4)}
+ASSEMBLY_VIEW_IDS = ("iso", "front", "top", "right", "current")
+SCHEMATIC_VIEW_TITLES = {"combined": "水电总图", "water": "水路图", "electric": "电路图"}
 CUT_SPEC = ("outerDiameter", "innerDiameter", "minBendRadius")
 REFERENCE_PIPE_PRICES = {(6.35, 4.318, 25.4): 1, (9.525, 6.35, 31.75): 2}
 SECTION_TITLES = {
     "overview": "项目总览",
     "assembly": "三维装配视图",
+    "schematic": "方案原理图",
     "hydraulic": "水路原理图",
     "electrical": "电气接线图",
     "components": "元件与安装数据",
@@ -213,13 +221,13 @@ def _pipe_labels(graph, rows):
     return labels
 
 
-def _assembly_images(value):
+def _png_assets(value, roles, *, dimension_limit=4096, pixel_limit=4096 ** 2):
     images = []
     ids = set()
-    for view in _records(value)[:5]:
+    for view in _records(value)[:len(roles)]:
         image_id = view.get("id")
         data_url = view.get("data_url")
-        if (image_id not in ("iso", "front", "top", "right", "current") or image_id in ids
+        if (not isinstance(image_id, str) or image_id not in roles or image_id in ids
                 or not isinstance(data_url, str) or not data_url.startswith("data:image/png;base64,")
                 or len(data_url) > 10_000_000):
             continue
@@ -227,13 +235,22 @@ def _assembly_images(value):
             raw = base64.b64decode(data_url.split(",", 1)[1], validate=True)
             with PillowImage.open(io.BytesIO(raw)) as image:
                 width, height = image.size
-                if image.format != "PNG" or not (1 <= width <= 4096 and 1 <= height <= 4096):
+                if (image.format != "PNG" or not (1 <= width <= dimension_limit and 1 <= height <= dimension_limit)
+                        or width * height > pixel_limit):
                     continue
                 image.verify()
         except (OSError, ValueError, binascii.Error, PillowImage.DecompressionBombError):
             continue
         ids.add(image_id)
-        images.append((view.get("label") or image_id, raw, width, height))
+        label = roles[image_id] if isinstance(roles, dict) else view.get("label") or image_id
+        images.append((label, raw, width, height))
+    return images
+
+
+def _schematic_assets(value):
+    images = _png_assets(value, SCHEMATIC_VIEW_TITLES, dimension_limit=8192, pixel_limit=36_000_000)
+    if not images or len(images) != len(value):
+        raise ValueError("原理图图像无效，请确认已选择要导出的图层并重试")
     return images
 
 
@@ -282,13 +299,16 @@ class DesignReport:
         self.has_cuts = cut is not None
         self.cuts, self.draft_count, self.locked_conflict_count = cut or ([], 0, 0)
         self.pipe_labels = _pipe_labels(_mapping(payload.get("graph")), self.cuts)
-        self.images = _assembly_images(payload.get("assembly_views"))
+        self.images = _png_assets(payload.get("assembly_views"), ASSEMBLY_VIEW_IDS)
+        self.schematic_images = None
         self.runs = selected_runs(payload)
         self.result = {} if self.draft_count or self.runs is not None else _mapping(payload.get("result"))
         self.meta = _mapping(payload.get("report_meta"))
         self.title = _text(payload.get("title") or "净水器设计方案")
         self.generated_at = datetime.now()
         self.sections = self._sections(payload.get("sections"))
+        if "schematic" in self.sections:
+            self.schematic_images = _schematic_assets(payload.get("schematic_views"))
         self.cover_hero = (bool(self.images) and "overview" in self.sections and "assembly" in self.sections
                            and self.sections.index("overview") < self.sections.index("assembly"))
 
@@ -303,9 +323,11 @@ class DesignReport:
         keys = ["overview"]
         if self.images:
             keys.append("assembly")
-        if self.nodes:
+        if self.payload.get("schematic_views"):
+            keys.append("schematic")
+        elif self.nodes:
             keys.append("hydraulic")
-        if self._has_circuit():
+        if "schematic" not in keys and self._has_circuit():
             keys.append("electrical")
         if self.nodes:
             keys.append("components")
@@ -330,9 +352,9 @@ class DesignReport:
         return SECTION_TITLES[key]
 
     def _page(self, canvas, doc):
-        x = doc.leftMargin + 6
-        end_x = x + BODY_WIDTH
-        _, height = A4
+        x = doc.leftMargin + FRAME_PADDING
+        page_width, height = doc.pageTemplate.pagesize
+        end_x = x + BODY_WIDTH + page_width - A4[0]
         page = doc.page
         canvas.saveState()
         canvas.setFillColor(ACCENT)
@@ -352,28 +374,65 @@ class DesignReport:
         canvas.drawRightString(end_x, 9.5 * mm, f"第 {page:02d} 页")
         canvas.restoreState()
 
+    def _templates(self, first):
+        for orientation in dict.fromkeys((first, *PAGE_SIZES)):
+            width, height = PAGE_SIZES[orientation]
+            frame = Frame(SIDE_MARGIN, BOTTOM_MARGIN, width - 2 * SIDE_MARGIN,
+                          height - TOP_MARGIN - BOTTOM_MARGIN,
+                          leftPadding=FRAME_PADDING, rightPadding=FRAME_PADDING,
+                          topPadding=FRAME_PADDING, bottomPadding=FRAME_PADDING)
+            yield PageTemplate(id=orientation, frames=frame, onPage=self._page, pagesize=PAGE_SIZES[orientation])
+
+    def _schematic_pages(self, index):
+        for asset in self.schematic_images:
+            header = [_para(self.title, S_SMALL), _para(f"{index:02d}　方案原理图", S_EYEBROW),
+                      _para(asset[0], S_HEADING)]
+            fits = []
+            for orientation, (page_width, page_height) in PAGE_SIZES.items():
+                width = BODY_WIDTH + page_width - A4[0]
+                height = page_height - TOP_MARGIN - BOTTOM_MARGIN - 2 * FRAME_PADDING
+                reserved = sum(item.wrap(width, height)[1] + item.getSpaceBefore() + item.getSpaceAfter()
+                               for item in header)
+                available = max(1, height - reserved - 2)
+                fits.append((min(width / asset[2], available / asset[3]), orientation, width, available))
+            _, orientation, width, height = max(fits, key=lambda fit: fit[0])
+            yield orientation, [*header, _image_flowable(asset, width, height)]
+
     def build(self):
         buf = io.BytesIO()
-        doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
-                                topMargin=23 * mm, bottomMargin=20 * mm,
-                                title=self.title, author=_text(self.meta.get("author") or "RO Designer"),
-                                subject="净水器设计交付", allowSplitting=1)
+        diagram_pages = (list(self._schematic_pages(self.sections.index("schematic") + 1))
+                         if self.schematic_images else [])
+        first = diagram_pages[0][0] if self.sections[0] == "schematic" else "portrait"
+        doc = BaseDocTemplate(buf, pagesize=PAGE_SIZES[first], leftMargin=SIDE_MARGIN, rightMargin=SIDE_MARGIN,
+                              topMargin=TOP_MARGIN, bottomMargin=BOTTOM_MARGIN,
+                              title=self.title, author=_text(self.meta.get("author") or "RO Designer"),
+                              subject="净水器设计交付", allowSplitting=1)
+        doc.addPageTemplates(list(self._templates(first)))
         story = []
         previous = None
         for index, key in enumerate(self.sections, 1):
             if key == "assembly" and self.cover_hero and len(self.images) == 1:
                 continue
+            if key == "schematic":
+                for orientation, items in diagram_pages:
+                    if story:
+                        story.extend([NextPageTemplate(orientation), PageBreak()])
+                    story.extend(items)
+                previous = key
+                continue
             if index == 1 and "overview" not in self.sections:
                 story.append(_para(self.title, S_SMALL))
-            if previous and (previous == "overview" or key in {"assembly", "hydraulic", "electrical", "components"}
-                             or key == "simulation" and self.runs):
+            if previous == "schematic":
+                story.extend([NextPageTemplate("portrait"), PageBreak()])
+            elif previous and (previous == "overview" or key in {"assembly", "hydraulic", "electrical", "components"}
+                               or key == "simulation" and self.runs):
                 story.append(PageBreak())
             if key != "overview":
                 story.extend([CondPageBreak(86), _para(f"{index:02d}　设计资料", S_EYEBROW),
                               _para(self._section_title(key), S_HEADING)])
             story.extend(getattr(self, key)())
             previous = key
-        doc.build(story, onFirstPage=self._page, onLaterPages=self._page)
+        doc.build(story)
         return buf.getvalue()
 
     def overview(self):

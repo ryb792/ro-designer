@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { defaultGraph } from '../src/defaultGraph.js'
 import { schematicLayout, separateSchematicNodes, suggestSchematicPosition } from '../src/schematicLayout.js'
+import { planSchematicLayout } from '../src/schematicAutoLayout.js'
 import { schematicWireLanes, terminalCapacityIssues, terminalUsage } from '../src/electricalConnections.js'
 import { schematicWireRoutes } from '../src/schematicWireRoutes.js'
 
@@ -45,6 +46,88 @@ test('organizing overlaps preserves other cards and never changes scheme data', 
   assert.notDeepEqual(arranged[1].position, second.position)
   assert.strictEqual(arranged[1].data, second.data)
   assert.strictEqual(separateSchematicNodes(arranged), arranged)
+})
+
+function automaticFixture() {
+  const graph = defaultGraph()
+  return { ...graph, nodes: graph.nodes.map(node => ({ ...node, data: { ...node.data,
+    compDef: definitions.get(node.data.compId) } })) }
+}
+
+test('automatic layout follows the feed spine and separates pure, tank and waste branches', () => {
+  const { nodes, edges } = automaticFixture()
+  const before = structuredClone({ nodes, edges })
+  const result = planSchematicLayout(nodes, edges)
+  const position = Object.fromEntries(result.nodes.map(node => [node.id, node.position]))
+  const main = ['n1', 'n2', 'n3', 'n4', 'n5', 'n20', 'n6', 'n7']
+  assert(main.every((id, index) => !index || position[main[index - 1]].x < position[id].x))
+  assert.equal(position.n1.y, position.n7.y)
+  assert.equal(position.n7.y, position.n13.y)
+  assert(position.n22.y > position.n7.y)
+  assert(position.n12.y > position.n10.y)
+  assert.equal(result.metrics.overlaps, 0)
+  assert.equal(result.metrics.blocked, 0)
+  assert(result.metrics.crossings <= 1)
+  assert.deepEqual(result.nodes.map(node => node.id), nodes.map(node => node.id))
+  assert(result.nodes.every((node, index) => node.data === nodes[index].data))
+  assert.deepEqual({ nodes, edges }, before)
+  assert.deepEqual(planSchematicLayout(nodes, edges), result)
+})
+
+test('drawing a tee-to-tee pipe from either end keeps the feed path in order', () => {
+  const nodes = [['feed', 'inlet'], ['tee-a', 'tee'], ['tee-b', 'tee'], ['ro', 'ro_mem'],
+    ['tap', 'faucet'], ['drain', 'drain_outlet']].map(([id, compId]) => ({
+    id, position: { x: 0, y: 0 }, data: { compId, compDef: definitions.get(compId) },
+  }))
+  const edges = [
+    { source: 'feed', sourceHandle: 'out', target: 'tee-a', targetHandle: 'p1' },
+    { source: 'tee-b', sourceHandle: 'p2', target: 'ro', targetHandle: 'in' },
+    { source: 'ro', sourceHandle: 'perm', target: 'tap', targetHandle: 'in' },
+    { source: 'ro', sourceHandle: 'conc', target: 'drain', targetHandle: 'in' },
+  ]
+  const spine = nodes.slice(0, 4)
+  for (const [source, sourceHandle, target, targetHandle] of [
+    ['tee-a', 'p2', 'tee-b', 'p1'], ['tee-b', 'p1', 'tee-a', 'p2'],
+  ]) {
+    const result = planSchematicLayout(nodes, [...edges, { source, sourceHandle, target, targetHandle }])
+    const positions = new Map(result.nodes.map(node => [node.id, node.position]))
+    for (const [index, node] of spine.entries()) {
+      assert.equal(positions.get(node.id).y, positions.get('feed').y)
+      if (index) assert(positions.get(node.id).x > positions.get(spine[index - 1].id).x)
+    }
+    assert(positions.get('drain').y > positions.get('ro').y)
+  }
+})
+
+test('automatic preview keeps pinned coordinates and handles recirculation and electrical islands', () => {
+  const { nodes, edges } = automaticFixture()
+  const flush = { id: 'pure-flush', position: { x: 0, y: 0 }, data: { compId: 'flush_valve_2way',
+    compDef: definitions.get('flush_valve_2way'), params: {} } }
+  const splice = { id: 'flush-tee', position: { x: 0, y: 0 }, data: { compId: 'tee',
+    compDef: definitions.get('tee'), params: {} } }
+  const product = { ...splice, id: 'product-tee' }
+  const relay = { id: 'loose-relay', position: { x: 0, y: 0 }, data: { compId: 'relay',
+    compDef: definitions.get('relay'), params: {} } }
+  nodes.push(flush, splice, product, relay)
+  edges.splice(edges.findIndex(edge => edge.source === 'n6' && edge.target === 'n7'), 1)
+  edges.splice(edges.findIndex(edge => edge.source === 'n10' && edge.target === 'n11'), 1)
+  function water(id, source, sourceHandle, target, targetHandle) {
+    return { id, source, sourceHandle, target, targetHandle }
+  }
+  edges.push(water('pump-feed', 'n6', 'out', splice.id, 'p1'),
+    water('flush-back', flush.id, 'out', splice.id, 'p3'),
+    water('ro-feed', splice.id, 'p2', 'n7', 'in'),
+    water('pure-split', 'n10', 'p2', product.id, 'p1'),
+    water('tank-feed', product.id, 'p2', 'n11', 'in'),
+    water('pure-feed', product.id, 'p3', flush.id, 'in'))
+  const pinned = new Set(['n7', 'n14'])
+  const result = planSchematicLayout(nodes, edges, pinned)
+  for (const id of pinned) assert.strictEqual(result.nodes.find(node => node.id === id), nodes.find(node => node.id === id))
+  assert.equal(result.metrics.overlaps, 0)
+  assert(result.nodes.every(({ position }) => Number.isFinite(position.x) && Number.isFinite(position.y)))
+  const controls = planSchematicLayout(nodes.filter(node => ['n16', 'n17', relay.id].includes(node.id)), edges)
+  assert.equal(controls.metrics.length, 0)
+  assert.equal(controls.metrics.overlaps, 0)
 })
 
 test('multiple electrical branches fan out and warn only at terminals with a declared limit', () => {

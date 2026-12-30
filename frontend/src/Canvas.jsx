@@ -79,7 +79,8 @@ const ELECTRIC_COLOR = '#ad7626'
 
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
                                  onSelect, cancelCount, arrangeCount, showMap, result, showResult,
-                                 edgeMarks, flowPlaying, computedFlow, terminalCounts, showWater = true, showElectrical = true }) {
+                                 edgeMarks, flowPlaying, computedFlow, terminalCounts, showWater = true, showElectrical = true,
+                                 captureId }) {
   const { screenToFlowPosition, fitView } = useReactFlow()
   const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
@@ -165,6 +166,7 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
 
   return (
     <ReactFlow
+      id={captureId}
       className="schematic-canvas"
       nodes={nodes.map(decorate)}
       edges={styledEdges}
@@ -214,15 +216,15 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
       connectionMode="loose"
       disableKeyboardA11y={true}
       connectionLineStyle={{ stroke: WATER_COLOR, strokeWidth: 2 }}
-      fitView
+      fitView={!captureId}
       fitViewOptions={{ padding: 0.13, maxZoom: 1 }}
       proOptions={{ hideAttribution: true }}
       deleteKeyCode={null}
       minZoom={0.3}
       maxZoom={2.5}
     >
-      <Background gap={20} size={1.35} color="#cbd9e3" />
-      <Controls showInteractive={false} />
+      {!captureId && <Background gap={20} size={1.35} color="#cbd9e3" />}
+      {!captureId && <Controls showInteractive={false} />}
       {showMap && nodes.length > 5 && <MiniMap pannable zoomable nodeStrokeWidth={2} style={{ width: 140, height: 98 }} />}
       {nodes.length === 0 && <p className="schematic-empty">从左侧添加元件，再连接对应端口</p>}
     </ReactFlow>

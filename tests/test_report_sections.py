@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -24,10 +25,15 @@ def sample_graph():
     }
 
 
-def view(id, label):
+def view(id, label, size=(90, 35)):
     buf = io.BytesIO()
-    Image.new("RGB", (90, 35), "#174345").save(buf, format="PNG")
+    Image.new("RGB", size, "#174345").save(buf, format="PNG")
     return {"id": id, "label": label, "data_url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
+
+
+def page_orientations(pdf):
+    boxes = re.findall(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", pdf)
+    return ["landscape" if float(width) > float(height) else "portrait" for width, height in boxes]
 
 
 class ReportSectionTests(unittest.TestCase):
@@ -73,6 +79,33 @@ class ReportSectionTests(unittest.TestCase):
                                        "assembly_views": [view("iso", "等轴总览")]}, LIBRARY)
         self.assertEqual(len(images.call_args_list), 1)
         self.assertIn(b"/Count 1", pdf)
+
+    def test_canvas_images_keep_aspect_and_choose_a4_fit_independently(self):
+        images = [view("combined", "外部标签", (320, 135)), view("water", "另一名称", (110, 270))]
+        with (patch.object(report, "Image", wraps=report.Image) as shapes,
+              patch.object(report, "Paragraph", wraps=report.Paragraph) as paragraphs):
+            pdf = report.build_report({"sections": ["overview", "schematic", "bom"],
+                                       "schematic_views": images, "graph": sample_graph()}, LIBRARY)
+        self.assertEqual(page_orientations(pdf), ["portrait", "landscape", "portrait", "portrait"])
+        self.assertEqual(len(shapes.call_args_list), 2)
+        for shape, ratio in zip(shapes.call_args_list, [320 / 135, 110 / 270], strict=True):
+            self.assertAlmostEqual(shape.kwargs["width"] / shape.kwargs["height"], ratio)
+        titles = [call.args[0] for call in paragraphs.call_args_list]
+        self.assertLess(titles.index("水电总图"), titles.index("水路图"))
+        self.assertNotIn("外部标签", titles)
+        self.assertNotIn("水路原理图", titles)
+
+    def test_schematic_only_starts_in_landscape_without_an_empty_portrait_page(self):
+        pdf = report.build_report({"sections": ["schematic"],
+                                   "schematic_views": [view("electric", "")], "title": "专用接线图"}, LIBRARY)
+        self.assertEqual(page_orientations(pdf), ["landscape"])
+
+    def test_schematic_rejects_missing_invalid_or_duplicate_capture(self):
+        valid = view("combined", "水电总图")
+        broken = {"id": "electric", "data_url": "data:image/png;base64,YmxhaA=="}
+        for capture in (None, [], [valid, valid], [valid, broken], [view("bad", "无效")]):
+            with self.subTest(capture=capture), self.assertRaisesRegex(ValueError, "原理图图像无效"):
+                report.build_report({"sections": ["schematic"], "schematic_views": capture}, LIBRARY)
 
     def test_simulation_labels_virtual_pipes_with_cut_ids(self):
         graph = {

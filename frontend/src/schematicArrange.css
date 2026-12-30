@@ -1,0 +1,30 @@
+.schematic-arrange-dialog { width: min(1240px, calc(100vw - 32px)); }
+.schematic-arrange-dialog .workbench-dialog-body { padding: 0; }
+.schematic-arrange-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(265px, 30%); }
+.schematic-arrange-preview { min-width: 0; }
+.schematic-arrange-toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px;
+  padding: 9px 13px; border-bottom: 1px solid var(--border); background: #f8fafc;
+}
+.schematic-arrange-canvas { height: clamp(280px, 56vh, 640px); }
+.schematic-arrange-canvas .react-flow__handle { pointer-events: none; }
+.schematic-arrange-pinned .schematic-node { box-shadow: inset 0 0 0 2px #1b67a4, 0 0 0 2px #7eb4da66; }
+.schematic-arrange-options { min-width: 0; padding: 14px; border-left: 1px solid var(--border); }
+.schematic-arrange-options h3 { margin: 12px 0 4px; font-size: 14px; }
+.schematic-arrange-options h3 small { margin-left: 5px; color: #526d85; font-weight: 500; }
+.schematic-arrange-options p { margin: 0 0 8px; color: #526578; font-size: 12px; line-height: 1.6; }
+.schematic-arrange-options > input { width: 100%; }
+.schematic-arrange-pins { display: grid; gap: 3px; max-height: min(38vh, 370px); overflow: auto; margin: 7px 0; }
+.schematic-arrange-pins label {
+  display: flex; align-items: center; min-height: 29px; gap: 7px; padding: 4px 6px;
+  border-radius: 4px; background: #f4f7fa; font-size: 12px;
+}
+.schematic-arrange-pins input { width: auto; margin: 0; accent-color: #12609d; }
+.schematic-arrange-pins span { flex: 1; overflow-wrap: anywhere; }
+.schematic-arrange-pins small { color: #526d85; }
+.schematic-arrange-options .schematic-arrange-warning { padding: 7px; border-radius: 4px; background: #fff4df; color: #814c17; }
+@media (max-width: 720px) {
+  .schematic-arrange-body { grid-template-columns: 1fr; }
+  .schematic-arrange-canvas { height: 310px; }
+  .schematic-arrange-options { border-top: 1px solid var(--border); border-left: 0; }
+}

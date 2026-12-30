@@ -3,11 +3,13 @@ import { ReactFlowProvider, addEdge } from 'reactflow'
 import { getComponents, simulate, simulateDynamic, cancelDynamic, listSchemes, saveScheme, loadScheme, deleteScheme, downloadDesignFiles, evaluateCalibration } from './api.js'
 import { deleteComponentModel, getComponentModels, saveComponentModels } from './api.js'
 import { captureAssemblyViews } from './assemblyCapture.js'
+import { captureSchematicViews } from './schematicCapture.js'
 import { buildAssembly, edgeId, lockedAssemblyComponentIds, makeAssembly, simulationGraph, suggestPlacement, utilityConnectionPlacement } from './assembly.js'
 import AssemblyPanel, { AssemblyChecks } from './AssemblyPanel.jsx'
 import AssemblyViewport from './AssemblyViewport.jsx'
 import { defaultGraph } from './defaultGraph.js'
-import { cutExport, exportAssemblyDetails, materialCsv, needsViews, parseDesignFile } from './designExport.js'
+import { cutExport, exportAssemblyDetails, materialCsv, needsViews, parseDesignFile,
+  SCHEMATIC_VIEWS, schematicViewNodes } from './designExport.js'
 import ExportDialog from './ExportDialog.jsx'
 import Palette from './Palette.jsx'
 import Canvas from './Canvas.jsx'
@@ -22,9 +24,10 @@ import CalibrationCenter from './CalibrationCenter.jsx'
 import ComponentModelLibrary from './ComponentModelLibrary.jsx'
 import WorkbenchDialog from './WorkbenchDialog.jsx'
 import AutoAssemblyDialog from './AutoAssemblyDialog.jsx'
+import SchematicArrangeDialog from './SchematicArrangeDialog.jsx'
 import WaterPlayback from './WaterPlayback.jsx'
 import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibration, undoCalibration } from './calibrationProject.js'
-import { separateSchematicNodes, suggestSchematicPosition } from './schematicLayout.js'
+import { suggestSchematicPosition } from './schematicLayout.js'
 import { playableSimulationRun } from './schematicPlayback.js'
 import { terminalUsage } from './electricalConnections.js'
 import './assembly.css'
@@ -45,6 +48,7 @@ function fromGraph(graph, lib, sample = false) {
   const defs = new Map(lib.components.map(component => [component.id, component]))
   const nodes = graph.nodes.map(node => ({
     id: node.id, type: 'comp', position: node.position || { x: 100, y: 100 },
+    ...(node.schematic_pinned === true ? { schematicPinned: true } : {}),
     data: { compId: node.component_id, params: node.params || {}, compDef: defs.get(node.component_id) },
   })).filter(node => node.data.compDef)
   const byId = new Map(nodes.map(node => [node.id, node]))
@@ -64,7 +68,7 @@ function fromGraph(graph, lib, sample = false) {
 function graphJson({ nodes, edges, assembly }) {
   return {
     nodes: nodes.map(node => ({ id: node.id, component_id: node.data.compId, params: node.data.params,
-      position: node.position })),
+      position: node.position, ...(node.schematicPinned ? { schematic_pinned: true } : {}) })),
     edges: edges.map(edge => ({ from_node: edge.source, from_port: edge.sourceHandle,
       to_node: edge.target, to_port: edge.targetHandle })),
     ...(assembly ? { assembly } : {}),
@@ -111,6 +115,7 @@ export default function App() {
   const [firstPort, setFirstPort] = useState(null)
   const [schematicCancelCount, setSchematicCancelCount] = useState(0)
   const [schematicArrangeCount, setSchematicArrangeCount] = useState(0)
+  const [schematicArrangeProject, setSchematicArrangeProject] = useState(null)
   const [schematicMap, setSchematicMap] = useState(false)
   const [workPoint, setWorkPoint] = useState(null)
   const [mode, setMode] = useState('select')
@@ -364,11 +369,21 @@ export default function App() {
     addComponent(selectedNode.data.compId, null, { x: x + 40, y: y + 40 }, selectedNode)
   }
 
-  function arrangeSchematic() {
-    commit(before => {
-      const arranged = separateSchematicNodes(before.nodes)
-      return arranged === before.nodes ? before : { ...before, nodes: arranged }
-    }, true, false)
+  function applySchematicArrangement(candidate, pinned) {
+    const current = projectRef.current
+    const basis = schematicArrangeProject
+    if (!sameSimulationGraph(graphJson(basis), graphJson(current)) || basis.nodes.some((node, index) => {
+      const latest = current.nodes[index]
+      return node.position.x !== latest.position.x || node.position.y !== latest.position.y ||
+        Boolean(node.schematicPinned) !== Boolean(latest.schematicPinned)
+    })) throw new Error('方案已调整，请重新打开整理预览。')
+    const arranged = new Map(candidate.map(node => [node.id, node.position]))
+    commit(before => clearSchematicSelection({ ...before, nodes: before.nodes.map(node => ({
+      ...node, position: arranged.get(node.id), schematicPinned: pinned.has(node.id),
+    })) }), true, false)
+    setSchematicArrangeProject(null)
+    setSelection(null)
+    setSchematicCancelCount(count => count + 1)
     setSchematicArrangeCount(count => count + 1)
   }
 
@@ -699,12 +714,13 @@ export default function App() {
     try {
       // Give the dialog a paint before generating the offline canvas images.
       await new Promise(resolve => setTimeout(resolve, 0))
-      const { title, files, sections, views, author, revision, notes, runIds } = options
+      const { title, files, sections, views, schematicViews, author, revision, notes, runIds } = options
       const simulation_runs = simulationRuns.filter(run => runIds.includes(run.id))
       const assembly_views = needsViews(files, sections)
         ? await captureAssemblyViews({ scene, cabinet: assembly.cabinet, views,
           currentCamera: cameraViewRef.current, showFlow, showWires: lineVisibility['3d'].electrical })
         : []
+      const schematic_views = schematicViews.length ? await captureSchematicViews({ nodes, edges, views: schematicViews }) : []
       const { cut, report: assembly_cut, csv: cut_csv } = cutExport(nodes, scene)
       const materials = partsList(nodes, lib, cut.groups)
       const report_meta = { author: author.trim(), revision: revision.trim(), notes: notes.trim() }
@@ -714,7 +730,7 @@ export default function App() {
       const logical_graph = { nodes: graph.nodes, edges: graph.edges }
       const assembly_details = exportAssemblyDetails(logical_graph, scene, assembly.cabinet)
       await downloadDesignFiles({ title, files, sections, report_meta, project_data,
-        graph: { nodes: analysisGraph.nodes, edges: analysisGraph.edges }, logical_graph, assembly_views,
+        graph: { nodes: analysisGraph.nodes, edges: analysisGraph.edges }, logical_graph, assembly_views, schematic_views,
         assembly_details, assembly_cut, material_rows: materials, simulation_runs, lib_version: lib.version,
         cut_csv: files.includes('cuts') ? cut_csv : undefined,
         bom_csv: files.includes('bom') ? materialCsv(materials) : undefined,
@@ -797,7 +813,8 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event) {
-      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen || modelOpen || Boolean(autoAssemblyProject), ready: Boolean(lib) })
+      const action = shortcutFor(event, { layout, dialogOpen: exportOpen || calibrationOpen || modelOpen ||
+        Boolean(autoAssemblyProject || schematicArrangeProject), ready: Boolean(lib) })
       if (!action) return
       event.preventDefault()
       switch (action) {
@@ -891,7 +908,8 @@ export default function App() {
           </div>
           {layout === '2d' && <>
             <div className="cad-tools">
-              <button type="button" disabled={!nodes.length} onClick={arrangeSchematic} title="拉开重叠元件的二维间距">整理原理图</button>
+              <button type="button" disabled={!nodes.length} onClick={() => setSchematicArrangeProject(projectRef.current)}
+                title="预览按水路主干和分支整理的原理图">整理原理图</button>
               {nodes.length > 5 && <button type="button" className={schematicMap ? 'active' : ''}
                 aria-pressed={schematicMap} onClick={() => setSchematicMap(show => !show)}>缩略图</button>}
             </div>
@@ -1004,6 +1022,8 @@ export default function App() {
     </WorkbenchDialog>}
     {autoAssemblyProject && <AutoAssemblyDialog project={autoAssemblyProject} scene={scene}
       onApply={applyAutomaticAssembly} onClose={() => setAutoAssemblyProject(null)} />}
+    {schematicArrangeProject && <SchematicArrangeDialog project={schematicArrangeProject}
+      onApply={applySchematicArrangement} onClose={() => setSchematicArrangeProject(null)} />}
     {modelOpen && <WorkbenchDialog title="元件型号库" onClose={() => setModelOpen(false)}>
       {modelLoadError ? <p role="alert">{modelLoadError} <button onClick={loadModelLibrary}>重新加载</button></p>
         : !modelCatalog ? <p role="status">正在读取本机型号库…</p> : <>
@@ -1021,6 +1041,7 @@ export default function App() {
         </>}
     </WorkbenchDialog>}
     {exportOpen && <ExportDialog title={schemeName.trim() || '净水器设计方案'} simulationRuns={simulationRuns}
+      unavailableSchematicViews={SCHEMATIC_VIEWS.filter(([id]) => !schematicViewNodes(nodes, id).length).map(([id]) => id)}
       preferredRunId={selectedRunId}
       onClose={() => setExportOpen(false)} onExport={doExport} busy={exportBusy} error={exportError} />}
   </main>
