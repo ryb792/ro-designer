@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Box3, Group, PerspectiveCamera, Raycaster, Vector3 } from 'three'
 import { buildAssembly, edgeId, makeAssembly } from '../src/assembly.js'
 import { createAssemblyViewCamera } from '../src/assemblyCapture.js'
 import { clearGroup, populateAssemblyModels, populateAssemblyRoutes } from '../src/assemblyScene.js'
 import { assemblyPointerMode, frameBox } from '../src/view3d.js'
+import { wireCircuitColors } from '../src/wireCircuitColors.js'
 import { routeWirePaths, wireDisplayPaths } from '../src/wirePaths.js'
 
 const presets = [[0.78, 0.55, 1], [0, 1, 0.001], [0, 0, 1], [1, 0, 0]]
@@ -59,6 +61,38 @@ test('saved wire waypoints render as an optional selectable dashed line', () => 
   assert.ok(group.children[0].material.isLineDashedMaterial)
   assert.deepEqual(group.children[0].userData.selection, selection)
   assert.equal(group.children[0].geometry.attributes.position.count, 4)
+  clearGroup(group)
+})
+
+test('3D wires keep the schematic circuit color and dash rhythm when highlighted', () => {
+  const catalog = JSON.parse(readFileSync(new URL('../../backend/data/components.json', import.meta.url), 'utf8'))
+  const nodes = [['supply', 'power'], ['relay', 'relay'], ['timer', 'yyc_2s']].map(([id, compId]) => ({
+    id, data: { compId, compDef: catalog.components.find(component => component.id === compId) },
+  }))
+  const edges = [
+    ['supply', 'e_plus', 'relay', 'c_plus'], ['supply', 'e_plus', 'timer', 'dc_plus'],
+    ['supply', 'e_minus', 'timer', 'dc_minus'],
+  ].map(([source, sourceHandle, target, targetHandle]) => ({
+    id: edgeId(source, sourceHandle, target, targetHandle), source, sourceHandle, target, targetHandle,
+    data: { elec: true },
+  }))
+  const circuits = wireCircuitColors(nodes, edges)
+  const [supply, fanOut, returnWire] = edges.map(edge => circuits.get(edge.id))
+  assert.deepEqual(supply, fanOut)
+  assert.notEqual(supply.color, returnWire.color)
+  assert.notDeepEqual(supply.dash, returnWire.dash)
+  const scene = buildAssembly(nodes, edges, makeAssembly(nodes))
+  const group = new Group()
+  populateAssemblyRoutes(group, scene, { showWires: true, selection: { kind: 'wire', id: edges[0].id } })
+  assert.equal(group.children.length, edges.length)
+  for (const line of group.children) {
+    assert.ok(line.material.isLineDashedMaterial)
+    const id = line.userData.selection.id
+    const circuit = circuits.get(id)
+    assert.equal(line.material.opacity, id === edges[0].id ? 1 : 0.9)
+    assert.equal(`#${line.material.color.getHexString()}`, circuit.color.toLowerCase())
+    assert.deepEqual([line.material.dashSize, line.material.gapSize], circuit.dash.map(length => length * 1.6))
+  }
   clearGroup(group)
 })
 

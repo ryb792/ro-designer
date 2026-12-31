@@ -4,6 +4,7 @@ import { getComponentSpec } from './componentDimensions.js'
 import { terminalCapacityIssues } from './electricalConnections.js'
 import { solveTubeRoute, tubeLockObstacle, tubeOccupiesVolume, TUBE_PROFILES, validateTubeLock } from './routing3d.js'
 import { samplePlacements } from './sampleAssembly.js'
+import { wireCircuitColors } from './wireCircuitColors.js'
 import { routeWirePaths } from './wirePaths.js'
 
 export const DEFAULT_CABINET = { width: 760, height: 650, depth: 520 }
@@ -287,7 +288,8 @@ export function buildAssembly(nodes, edges, assembly) {
 
   diagnostics.push(...inspectAssembly(items, assembly.cabinet, obstructions), ...terminalCapacityIssues(nodes, edges, byId))
   const routesInDiagramOrder = Object.fromEntries(edges.filter(edge => routes[edge.id]).map(edge => [edge.id, routes[edge.id]]))
-  return { items, byId, routes: routesInDiagramOrder, wires: routeWirePaths(wires), diagnostics, obstructions }
+  return { items, byId, routes: routesInDiagramOrder, wires: routeWirePaths(wires),
+    wireColors: wireCircuitColors(nodes, edges), diagnostics, obstructions }
 }
 
 export function simulationGraph(graph, routes) {

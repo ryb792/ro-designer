@@ -30,6 +30,7 @@ import { EMPTY_CALIBRATION, applyCalibration, calibrationMatches, restoreCalibra
 import { suggestSchematicPosition } from './schematicLayout.js'
 import { playableSimulationRun } from './schematicPlayback.js'
 import { terminalUsage } from './electricalConnections.js'
+import WireCircuitLegend from './WireCircuitLegend.jsx'
 import './assembly.css'
 
 const empty = { nodes: [], edges: [], assembly: makeAssembly([]) }
@@ -720,7 +721,8 @@ export default function App() {
         ? await captureAssemblyViews({ scene, cabinet: assembly.cabinet, views,
           currentCamera: cameraViewRef.current, showFlow, showWires: lineVisibility['3d'].electrical })
         : []
-      const schematic_views = schematicViews.length ? await captureSchematicViews({ nodes, edges, views: schematicViews }) : []
+      const schematic_views = schematicViews.length
+        ? await captureSchematicViews({ nodes, edges, views: schematicViews, wireColors: scene.wireColors }) : []
       const { cut, report: assembly_cut, csv: cut_csv } = cutExport(nodes, scene)
       const materials = partsList(nodes, lib, cut.groups)
       const report_meta = { author: author.trim(), revision: revision.trim(), notes: notes.trim() }
@@ -731,6 +733,7 @@ export default function App() {
       const assembly_details = exportAssemblyDetails(logical_graph, scene, assembly.cabinet)
       await downloadDesignFiles({ title, files, sections, report_meta, project_data,
         graph: { nodes: analysisGraph.nodes, edges: analysisGraph.edges }, logical_graph, assembly_views, schematic_views,
+        wire_circuits: files.includes('pdf') ? Object.fromEntries(scene.wireColors) : undefined,
         assembly_details, assembly_cut, material_rows: materials, simulation_runs, lib_version: lib.version,
         cut_csv: files.includes('cuts') ? cut_csv : undefined,
         bom_csv: files.includes('bom') ? materialCsv(materials) : undefined,
@@ -933,6 +936,7 @@ export default function App() {
               <input type="checkbox" checked={showWires} onChange={event => setLineLayer('electrical', event.target.checked)} />
               <i aria-hidden="true" />电路
             </label>
+            {showWires && <WireCircuitLegend circuits={scene.wireColors} />}
           </div>
         </div>
         {layout === '2d' ? <>
@@ -943,7 +947,7 @@ export default function App() {
                 nodes={nodes} edges={edges} setNodes={setNodes} setEdges={setEdges} onDrop={(type, pos) => addComponent(type, null, pos)}
                 onConnect={connect} onSelect={id => select(id ? { kind: 'component', id } : null)} terminalCounts={terminalCounts}
                 cancelCount={schematicCancelCount} arrangeCount={schematicArrangeCount} showMap={schematicMap}
-                showWater={showWater} showElectrical={showWires}
+                showWater={showWater} showElectrical={showWires} wireColors={scene.wireColors}
                 result={result} showResult {...flow} />
               </ReactFlowProvider></div>
             }</WaterPlayback>

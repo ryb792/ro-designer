@@ -191,8 +191,10 @@ export function populateAssemblyRoutes(group, scene, { selection, showWater = tr
     points: visibleTubePoints(route), radius: route.valid ? route.profile.outerDiameter / 2 : 0,
   })))) {
     const active = selection?.kind === 'wire' && selection.id === wire.edge.id
+    const circuit = scene.wireColors?.get(wire.edge.id)
+    const [dashSize, gapSize] = circuit?.dash?.map(length => length * 1.6) ?? [3, 4]
     const line = lines(wire.displayPoints, {
-      color: active ? '#0073d4' : '#c48321', dashSize: 3, gapSize: 4, transparent: !active, opacity: active ? 1 : 0.78,
+      color: circuit?.color ?? '#ad7626', dashSize, gapSize, transparent: !active, opacity: active ? 1 : 0.9,
     })
     line.userData.selection = { kind: 'wire', id: wire.edge.id }
     group.add(line)

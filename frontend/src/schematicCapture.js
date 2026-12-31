@@ -109,7 +109,7 @@ async function viewportPng(viewport, nodes, styles) {
   return paper.toDataURL('image/png')
 }
 
-export async function captureSchematicViews({ nodes, edges, views }) {
+export async function captureSchematicViews({ nodes, edges, views, wireColors }) {
   const selected = [...new Set(views)].filter(id => viewIds.has(id))
   const visibleNodes = nodes.filter(node => !node.hidden).length
   if (!selected.length || !visibleNodes) return []
@@ -132,7 +132,7 @@ export async function captureSchematicViews({ nodes, edges, views }) {
       const showElectrical = id !== 'water'
       const key = `ro-pdf-canvas-${++captureSequence}`
       root.render(createElement(ReactFlowProvider, { key }, createElement(Canvas, {
-        captureId: key, nodes: staticNodes, edges: staticEdges, terminalCounts: counts, showWater, showElectrical,
+        captureId: key, nodes: staticNodes, edges: staticEdges, terminalCounts: counts, showWater, showElectrical, wireColors,
         setNodes: noop, setEdges: noop, onSelect: noop, onDrop: noop, onConnect: noop,
       })))
       const viewport = await measuredViewport(host, key, visibleNodes, expectedEdges(staticNodes, staticEdges, showWater, showElectrical))

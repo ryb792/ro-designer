@@ -2,16 +2,18 @@
 
 在 Windows 上离线设计厨下家用反渗透（RO）净水器。先在三维柜体里摆放元件、检查布管和拆装空间，再仿真制水、取水或冲洗，最后导出可交给装配人员的图纸和清单。
 
-**[下载 Windows x64 离线版](https://github.com/ryb792/ro-designer/releases/latest/download/RO-Designer-Windows-x64.zip)** · [最新发布说明](https://github.com/ryb792/ro-designer/releases/latest) · [更新日志](CHANGELOG.md) · [所有版本](https://github.com/ryb792/ro-designer/releases)
+**[下载 Windows x64 离线 EXE](https://github.com/ryb792/ro-designer/releases/latest/download/RO-Designer.exe)** · [下载 ZIP](https://github.com/ryb792/ro-designer/releases/latest/download/RO-Designer-Windows-x64.zip) · [最新发布说明](https://github.com/ryb792/ro-designer/releases/latest) · [更新日志](CHANGELOG.md)
 
-**v1.3.0** 支持自动三维排布、水电线路分层、YYC-2S 全部 32 档与动态通电时序，并新增实测校准、元件型号库和动态水质仿真。Windows 离线包由 GitHub Actions 从对应版本的源码构建，Releases 提供 ZIP 和 SHA-256 校验文件。
+**v1.3.1** 用对比明显的颜色和不同虚线节奏区分公共供电、回线以及泵、进水阀、冲洗阀的控制链。原理图、三维电线和 PDF 共用这套标记。原理图整理支持固定元件和预览，PDF 可按画布导出总图或分层图。GitHub Actions 从对应标签的源码构建 Windows 离线版，在 Releases 提供 EXE、ZIP 和各自的 SHA-256 校验文件。
 
-![RO Designer 三维工作台，显示柜内五级有桶参考装配、管路和设计资料导出入口](docs/ui-3d.png)
+![RO Designer v1.3.1 原理图，显示五级有桶方案的水路、彩色电路和回路图例](docs/ui-wire-circuits.png)
+
+[查看三维装配工作台](docs/ui-3d.png)
 
 ## 下载并打开
 
-1. 打开 [最新正式版](https://github.com/ryb792/ro-designer/releases/latest)，在发布附件（Assets）中下载 `RO-Designer-Windows-x64.zip`。
-2. 解压整个 ZIP，双击 `RO-Designer.exe`。程序自带运行依赖，打开后可离线使用。
+1. 打开 [最新正式版](https://github.com/ryb792/ro-designer/releases/latest)，在发布附件（Assets）中下载 `RO-Designer.exe`。需要同时获取许可证和第三方声明时，选择 `RO-Designer-Windows-x64.zip`。
+2. 双击 `RO-Designer.exe` 启动。如果下载的是 ZIP，先解压再打开。
 3. 首次打开会显示五级有桶参考方案。可以直接修改，也可以点「新建」从空白方案开始。
 
 桌面版需要 64 位 Windows 和 Microsoft Edge。三维视图需要 WebGL 2。三维视图无法初始化时，可切换到「原理图」编辑和仿真。
@@ -40,7 +42,7 @@
 
 原理图可播放当前方案的仿真水流，动画方向和相对速度随仿真流向与流量变化。动态仿真可暂停并拖动时间轴。无可播放结果时，点「演示水路」沿原理图连接方向查看路线示意。
 
-二维和三维工具栏都可单独开关「水路」「电路」。两层同显时，重合的电线会分道，交叉处用小弧桥示意。三维电线用虚线表示，旋转视图或单独打开电路层可以看清投影交叠。显示层只影响画面，仿真使用方案中的实际接线和水路。
+二维和三维工具栏都可单独开关「水路」「电路」。打开「回路图例」可用颜色、长短虚线和名称识别公共供电、回线和各负载控制链。原理图中的并行线分道，交叉处用小弧桥示意。旋转三维视图或单独打开电路层可以看清投影交叠。仿真使用方案中的实际接线和水路。
 
 三维选框显示元件外形。选中滤瓶或 RO 膜后可打开「拆装空间」，查看取芯或抽膜所需的额外区域。装配检查会同时核对元件外形与拆装区域。
 
@@ -50,7 +52,7 @@
 
 自定义型号保存在 `%LOCALAPPDATA%\RO Designer\user_component_models.json`。通过「导出自定义库」备份。应用到方案的型号和参数会随方案一起保存，方便交接或离线重算。
 
-升级时下载并解压最新 ZIP，运行其中的 `RO-Designer.exe`。在每个发布页和 [更新日志](CHANGELOG.md) 可以查看版本变化。
+升级时下载最新 EXE，或解压最新 ZIP 后运行其中的 `RO-Designer.exe`。在每个发布页和 [更新日志](CHANGELOG.md) 可以查看版本变化。
 
 ## 按实际配件校核
 

@@ -1,12 +1,12 @@
 {
   "name": "ro-designer-frontend",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node tests/components3d.test.js && node tests/componentFlow.test.js && node tests/routing3d.test.js && node tests/sampleAssembly.test.js && node tests/view3d.test.js && node tests/cutList.test.js && node tests/measurements.test.js && node tests/designExport.test.js && node tests/dynamicSimulation.test.js && node tests/shortcuts.test.js && node tests/calibrationData.test.js && node tests/calibrationProject.test.js && node tests/componentModelData.test.js && node tests/schematicLayout.test.js && node tests/autoPlacement.test.js && node tests/referencePlacementSeed.test.js && node tests/schematicPlayback.test.js && node tests/userAssemblyRegression.test.js"
+    "test": "node tests/components3d.test.js && node tests/componentFlow.test.js && node tests/routing3d.test.js && node tests/sampleAssembly.test.js && node tests/view3d.test.js && node tests/cutList.test.js && node tests/measurements.test.js && node tests/designExport.test.js && node tests/dynamicSimulation.test.js && node tests/shortcuts.test.js && node tests/calibrationData.test.js && node tests/calibrationProject.test.js && node tests/componentModelData.test.js && node tests/schematicLayout.test.js && node tests/wireCircuitColors.test.js && node tests/autoPlacement.test.js && node tests/referencePlacementSeed.test.js && node tests/schematicPlayback.test.js && node tests/userAssemblyRegression.test.js"
   },
   "dependencies": {
     "react": "^18.3.1",

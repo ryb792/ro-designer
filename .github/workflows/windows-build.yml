@@ -61,18 +61,22 @@ jobs:
           .\build_desktop.ps1 -Python $python -Name RO-Designer
           & $python tests/smoke_windows_exe.py dist/RO-Designer.exe
           & $python collect_notices.py
-      - name: Archive the application and licenses
+      - name: Archive the application and generate download checksums
         shell: pwsh
         run: |
-          $name = 'RO-Designer-Windows-x64.zip'
-          $archive = Join-Path $env:GITHUB_WORKSPACE "dist/$name"
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'dist/RO-Designer-Windows-x64.zip'
           Compress-Archive -LiteralPath 'dist/RO-Designer.exe','dist/THIRD-PARTY-NOTICES.txt','LICENSE' -DestinationPath $archive
-          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText("$archive.sha256", "$hash  $name" + [char]10, [Text.Encoding]::ASCII)
+          foreach ($name in 'RO-Designer.exe', 'RO-Designer-Windows-x64.zip') {
+            $asset = Join-Path $env:GITHUB_WORKSPACE "dist/$name"
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$asset.sha256", "$hash  $name" + [char]10, [Text.Encoding]::ASCII)
+          }
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-x64
           path: |
+            dist/RO-Designer.exe
+            dist/RO-Designer.exe.sha256
             dist/RO-Designer-Windows-x64.zip
             dist/RO-Designer-Windows-x64.zip.sha256
           if-no-files-found: error
@@ -96,24 +100,24 @@ jobs:
         with:
           name: windows-x64
           path: release-files
-      - name: Publish the verified ZIP and SHA-256
+      - name: Publish the verified Windows downloads
         working-directory: release-files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c RO-Designer-Windows-x64.zip.sha256
+          sha256sum -c RO-Designer.exe.sha256 RO-Designer-Windows-x64.zip.sha256
           notes_file="$RUNNER_TEMP/ro-designer-release-notes.md"
           awk -v tag="$GITHUB_REF_NAME" '
             /^## / { if (selected) exit; selected = ($2 == tag); next }
             selected { print }
           ' "$GITHUB_WORKSPACE/CHANGELOG.md" > "$notes_file"
-          if grep -q '[^[:space:]]' "$notes_file"; then
-            printf '\n## 下载与使用\n\n下载 `RO-Designer-Windows-x64.zip`，解压后双击 `RO-Designer.exe`。需要 64 位 Windows 和 Microsoft Edge，程序可离线使用。\n\n[完整更新日志](https://github.com/%s/blob/main/CHANGELOG.md)\n' "$GITHUB_REPOSITORY" >> "$notes_file"
-            notes_args=(--notes-file "$notes_file")
-          else
-            notes_args=(--generate-notes)
+          if ! grep -q '[^[:space:]]' "$notes_file"; then
+            printf '没有找到 %s 的更新日志。\n' "$GITHUB_REF_NAME" >&2
+            exit 1
           fi
+          printf '\n## 下载与使用\n\n直接下载 `RO-Designer.exe`，或下载含许可证和第三方许可说明的 `RO-Designer-Windows-x64.zip`。需要 64 位 Windows 和 Microsoft Edge，程序可离线运行。每份下载均提供 SHA-256 校验文件。\n\n[完整更新日志](https://github.com/%s/blob/%s/CHANGELOG.md)\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> "$notes_file"
           gh release create "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "RO Designer $GITHUB_REF_NAME" \
-            "${notes_args[@]}" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "RO Designer $GITHUB_REF_NAME" \
+            --notes-file "$notes_file" \
+            RO-Designer.exe RO-Designer.exe.sha256 \
             RO-Designer-Windows-x64.zip RO-Designer-Windows-x64.zip.sha256

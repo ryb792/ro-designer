@@ -1,10 +1,13 @@
 """Printable logical water and electrical views with exact terminal references."""
 
+import json
+import re
 from collections import defaultdict
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase import pdfmetrics
 from reportlab.platypus import CondPageBreak, Flowable, Paragraph, Table, TableStyle
 
 
@@ -16,6 +19,9 @@ TINTS = {
     "water": (colors.HexColor("#007D78"), colors.HexColor("#E4F3F0")),
     "electric": (colors.HexColor("#875713"), colors.HexColor("#F7EDD9")),
 }
+WIRE_HEX = re.compile(r"#[0-9a-fA-F]{6}\Z")
+WIRE_LABEL_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+DEFAULT_WIRE_SWATCH = (2.5, 1.6)
 
 
 def _paragraph(text, style):
@@ -57,7 +63,7 @@ def _node_view(graph, definitions, labels):
     return nodes
 
 
-def _connection_view(graph, nodes, medium):
+def _connection_view(graph, nodes, medium, wire_circuits=None):
     prefix = "W" if medium == "water" else "E"
     electric = medium == "electric"
     links = []
@@ -73,6 +79,10 @@ def _connection_view(graph, nodes, medium):
         known = [bool(port.get("elec")) for port in (first, second) if port is not None]
         if (known and electric not in known) or (not known and electric):
             continue
+        circuit = None
+        if known == [True, True] and wire_circuits:
+            key = json.dumps([source, source_port, target, target_port], ensure_ascii=False, separators=(",", ":"))
+            circuit = wire_circuits.get(key)
         links.append({
             "code": f"{prefix}{len(links) + 1:02d}",
             "source": source,
@@ -82,8 +92,86 @@ def _connection_view(graph, nodes, medium):
             "source_port": str((first or {}).get("label") or source_port or "未设端口"),
             "target_port": str((second or {}).get("label") or target_port or "未设端口"),
             "check": len(known) != 2 or len(set(known)) > 1,
+            "circuit": circuit,
         })
     return links
+
+
+def valid_wire_circuits(graph, definitions, raw):
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    nodes = _node_view(graph, definitions, {})
+    circuits = {}
+    for link in _connection_view(graph, nodes, "electric"):
+        if link["check"]:
+            continue
+        key = json.dumps([link["source"], link["source_key"], link["target"], link["target_key"]],
+                         ensure_ascii=False, separators=(",", ":"))
+        value = raw.get(key)
+        if not isinstance(value, dict):
+            continue
+        label, color = value.get("label"), value.get("color")
+        if (not isinstance(label, str) or not isinstance(color, str) or not WIRE_HEX.fullmatch(color)):
+            continue
+        label = " ".join(WIRE_LABEL_CONTROL.sub("", label).split())
+        if label:
+            dash = value.get("dash")
+            pattern = (tuple(dash) if isinstance(dash, (tuple, list)) and len(dash) == 2
+                       and all(type(size) in (int, float) and 0.75 <= size <= 24 for size in dash) else None)
+            circuits[key] = (label[:48], color.lower(), pattern)
+    return circuits
+
+
+class WireCircuitLegend(Flowable):
+    """Wrap line swatches within either A4 orientation without shrinking the labels."""
+
+    font_size = 8.5
+    row_height = 13
+    swatch_width = 34
+    swatch_gap = 5
+    spaceAfter = 6
+
+    def __init__(self, circuits, font):
+        super().__init__()
+        entries = list(dict.fromkeys(circuits.values()))
+        self.items = entries[:16]
+        if len(entries) > len(self.items):
+            self.items.append((f"另有 {len(entries) - len(self.items)} 种样式", None, None))
+        self.font = font
+
+    def wrap(self, available_width, available_height):
+        heading = "电线图例"
+        self.placed = [(0, 0, heading, None, None)]
+        row = 0
+        x = self._width(heading) + 12
+        for label, color, dash in self.items:
+            width = self._width(label) + (self.swatch_width + self.swatch_gap if color else 0)
+            if x and x + width > available_width:
+                x, row = 0, row + 1
+            self.placed.append((x, row, label, color, dash))
+            x += width + 15
+        self.width = available_width
+        self.height = (row + 1) * self.row_height
+        return self.width, self.height
+
+    def _width(self, value):
+        return pdfmetrics.stringWidth(value, self.font, self.font_size)
+
+    def draw(self):
+        canvas = self.canv
+        canvas.setFont(self.font, self.font_size)
+        canvas.setFillColor(INK)
+        for x, row, label, color, dash in self.placed:
+            y = self.height - self.row_height * (row + 1) + 4
+            if color:
+                on, off = dash or DEFAULT_WIRE_SWATCH
+                scale = min(1, self.swatch_width / (2 * (on + off)))
+                canvas.setStrokeColor(colors.HexColor(color))
+                canvas.setLineWidth(1.6)
+                canvas.setDash(on * scale, off * scale)
+                canvas.line(x, y + 3, x + self.swatch_width, y + 3)
+                x += self.swatch_width + self.swatch_gap
+            canvas.drawString(x, y, label)
 
 
 def _water_runs(nodes, links):
@@ -212,12 +300,17 @@ class _SchematicStrip(Flowable):
             canvas.setFont(self.font, 9)
             canvas.drawString(self.pad, self.height - 15, title)
 
-    def _line(self, x1, x2, y, code, arrow=False):
+    def _line(self, x1, x2, y, code, arrow=False, color=None, dash=None):
         canvas = self.canv
-        canvas.setStrokeColor(self.accent)
-        canvas.setFillColor(self.accent)
+        paint = colors.HexColor(color) if color else self.accent
+        canvas.setStrokeColor(paint)
+        canvas.setFillColor(paint)
         canvas.setLineWidth(1.0)
+        if dash:
+            canvas.setDash(*dash)
         canvas.line(x1, y, x2, y)
+        if dash:
+            canvas.setDash()
         if code:
             canvas.setFont("Helvetica", 6.7)
             canvas.drawCentredString((x1 + x2) / 2, y + 4, code)
@@ -307,22 +400,30 @@ class _WireStrip(_SchematicStrip):
                    for index in range(len(self.group))]
         middle = (centers[0] + centers[-1]) / 2
         if len(centers) > 1:
-            self._line(left, junction, middle, None)
+            branches = {wire["circuit"][1:] if wire["circuit"] else (None, None) for wire, _, _ in self.group}
+            shared_color, shared_dash = next(iter(branches)) if len(branches) == 1 else ("#647486", None)
+            self._line(left, junction, middle, None, color=shared_color, dash=shared_dash)
+            if shared_dash:
+                self.canv.setDash(*shared_dash)
             self.canv.line(junction, centers[-1], junction, centers[0])
+            if shared_dash:
+                self.canv.setDash()
             self.canv.circle(junction, middle, 1.65, fill=1, stroke=0)
         for c, card, (wire, _, _) in zip(centers, self.ends, self.group, strict=True):
-            self._line(junction if len(centers) > 1 else left, right, c, wire["code"])
+            color, dash = wire["circuit"][1:] if wire["circuit"] else (None, None)
+            self._line(junction if len(centers) > 1 else left, right, c, wire["code"], color=color, dash=dash)
             self._draw_card(card, right, c - self.row_height / 2, self.card_width, self.row_height)
         self._draw_card(self.common, self.pad, middle - self.row_height / 2, self.card_width, self.row_height)
 
 
-def build_schematic(graph, definitions, medium, component_labels=None, font_name="STSong-Light", available_width=500):
+def build_schematic(graph, definitions, medium, component_labels=None, font_name="STSong-Light", available_width=500,
+                    wire_circuits=None):
     """Return vector topology and printable endpoint tables for a single medium."""
     if medium not in TINTS:
         raise ValueError(f"unknown schematic medium: {medium}")
     styles = _styles(font_name)
     nodes = _node_view(graph or {}, definitions, component_labels or {})
-    links = _connection_view(graph or {}, nodes, medium)
+    links = _connection_view(graph or {}, nodes, medium, wire_circuits)
     linked = {link[end] for link in links for end in ("source", "target")}
     electric = medium == "electric"
     nodes = {
@@ -349,7 +450,10 @@ def build_schematic(graph, definitions, medium, component_labels=None, font_name
         "箭头沿方案水路连接方向。相同 C 编号表示同一器件，可据此接读跨排和分支。W 编号对应下方接口表。"
         if not electric else "同一端子的多根线集中显示。按 C 编号及端子名接读各组，E 编号对应下方接线表。"
     )
-    story = [_paragraph(explanation, styles["body"]), *strips] if strips else []
+    story = [_paragraph(explanation, styles["body"])] if strips else []
+    if electric and wire_circuits:
+        story.append(WireCircuitLegend(wire_circuits, font_name))
+    story.extend(strips)
     indexed = {node_id for strip in strips for node_id in strip.indexed}
     if indexed:
         story.extend((CondPageBreak(75), _paragraph("器件对照", styles["subtitle"])))
@@ -368,7 +472,8 @@ def build_schematic(graph, definitions, medium, component_labels=None, font_name
         for link in links:
             start, end = nodes[link["source"]], nodes[link["target"]]
             cells.append([
-                link["code"] + ("\n待核对" if link["check"] else ""),
+                link["code"] + (f"\n{link['circuit'][0]}" if link["circuit"] else "")
+                + ("\n待核对" if link["check"] else ""),
                 f"{start['code']} · {start['name']}", link["source_port"],
                 f"{end['code']} · {end['name']}", link["target_port"],
             ])

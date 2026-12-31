@@ -6,6 +6,7 @@ import { getComponentFlow } from './componentFlow.js'
 import { schematicLayout } from './schematicLayout.js'
 import { terminalLimit } from './electricalConnections.js'
 import { schematicWireRoutes } from './schematicWireRoutes.js'
+import { wireCircuitColors } from './wireCircuitColors.js'
 import SchematicFlowEdge from './SchematicFlowEdge.jsx'
 import SchematicWireEdge from './SchematicWireEdge.jsx'
 import './schematic.css'
@@ -80,7 +81,7 @@ const ELECTRIC_COLOR = '#ad7626'
 export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onConnect,
                                  onSelect, cancelCount, arrangeCount, showMap, result, showResult,
                                  edgeMarks, flowPlaying, computedFlow, terminalCounts, showWater = true, showElectrical = true,
-                                 captureId }) {
+                                 captureId, wireColors }) {
   const { screenToFlowPosition, fitView } = useReactFlow()
   const store = useStoreApi()
   const [spacePan, setSpacePan] = useState(false)
@@ -145,9 +146,11 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
   const playback = edgeMarks?.(edges)
   const wireRoutes = useMemo(() => showElectrical ? schematicWireRoutes(routeNodes, edges, showWater) : new Map(),
     [routeNodes, edges, showWater, showElectrical])
+  const circuits = useMemo(() => wireColors ?? wireCircuitColors(nodes, edges), [wireColors, nodes, edges])
   const styledEdges = edges.map(edge => {
     const electrical = edge.data?.elec
-    const color = edge.selected ? '#115eae' : electrical ? ELECTRIC_COLOR : WATER_COLOR
+    const circuit = electrical ? circuits.get(edge.id) : undefined
+    const color = electrical ? circuit?.color ?? ELECTRIC_COLOR : edge.selected ? '#115eae' : WATER_COLOR
     const directed = flowPaths.get(edge.source)?.some(path => path.to === edge.sourceHandle)
       || flowPaths.get(edge.target)?.some(path => path.from === edge.targetHandle)
     const active = playback?.get(edge.id)
@@ -156,10 +159,11 @@ export default function Canvas({ nodes, edges, setNodes, setEdges, onDrop, onCon
     const moving = draggingNodes.has(edge.source) || draggingNodes.has(edge.target)
     return { ...edge, type: electrical ? 'schematicWire' : 'schematicFlow', pathOptions: { borderRadius: 12, offset: 16 },
       hidden: edge.hidden || (electrical ? !showElectrical : !showWater), zIndex: electrical ? 1 : edge.zIndex,
-      data: { ...edge.data, wireRoute: moving ? null : wireRoutes.get(edge.id), playbackDirection: active?.direction,
+      ariaLabel: circuit?.label,
+      data: { ...edge.data, wireCircuit: circuit, wireRoute: moving ? null : wireRoutes.get(edge.id), playbackDirection: active?.direction,
         playbackSpeed: flowPlaying ? active?.speed : 0 },
-      style: { ...edge.style, stroke: color, strokeWidth: edge.selected ? 2.8 : 2,
-        strokeDasharray: electrical ? '5 4' : undefined },
+      style: { ...edge.style, stroke: color, strokeWidth: edge.selected ? 3.2 : electrical ? 2.4 : 2,
+        strokeDasharray: electrical ? circuit?.dash?.join(' ') ?? '5 4' : undefined },
       markerEnd: !electrical && direction === 1 ? arrow : undefined,
       markerStart: !electrical && direction === -1 ? { ...arrow, orient: 'auto-start-reverse' } : undefined }
   })

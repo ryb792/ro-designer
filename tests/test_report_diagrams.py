@@ -3,6 +3,7 @@ import sys
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
@@ -10,7 +11,7 @@ from reportlab.platypus import SimpleDocTemplate, Table
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from report_diagrams import _WaterStrip, _WireStrip, build_schematic  # noqa: E402
+from report_diagrams import WireCircuitLegend, _WaterStrip, _WireStrip, build_schematic, valid_wire_circuits  # noqa: E402
 from test_circuit import LIB
 from test_pure_flush import pure_flush_graph
 
@@ -96,6 +97,45 @@ class ReportDiagramsTests(unittest.TestCase):
         wire, common, other = jumper.group[0]
         self.assertEqual((wire[common], wire[other]), ('timer', 'timer'))
         self.assertEqual((wire[common + '_key'], wire[other + '_key']), ('DC+', 'COM'))
+
+    def test_wires_render_each_branch_color_and_group_mixed_trunk_neutrally(self):
+        ports = [{'id': 'e', 'label': 'E+', 'elec': True}]
+        catalog = {'terminal': {'name': '端子', 'ports': ports}}
+        graph = {"nodes": [{"id": id, "component_id": "terminal"} for id in ("s", "a", "b")],
+                 "edges": [connection("s", "e", "a", "e"), connection("s", "e", "b", "e")]}
+        circuits = valid_wire_circuits(graph, catalog, {
+            '["s","e","a","e"]': {"label": "泵控制", "color": "#005288", "dash": [2, 4]},
+            '["s","e","b","e"]': {"label": "冲洗 & 阀", "color": "#221144"},
+        })
+        story = build_schematic(graph, catalog, "electric", font_name=FONT, available_width=480,
+                                wire_circuits=circuits)
+        legend = next(item for item in story if isinstance(item, WireCircuitLegend))
+        self.assertEqual(legend.items, [("泵控制", "#005288", (2, 4)), ("冲洗 & 阀", "#221144", None)])
+        self.assertTrue(any("冲洗 & 阀" in item for item in table_texts(story)))
+        strip = next(item for item in story if isinstance(item, _WireStrip))
+        from reportlab.pdfgen.canvas import Canvas
+        with (patch.object(strip, "_line", wraps=strip._line) as stroke,
+              patch.object(Canvas, "setDash", autospec=True, side_effect=Canvas.setDash) as dash):
+            output = io.BytesIO()
+            SimpleDocTemplate(output).build(story)
+        self.assertTrue(output.getvalue().startswith(b"%PDF"))
+        self.assertEqual([call.kwargs["color"] for call in stroke.call_args_list],
+                         ["#647486", "#005288", "#221144"])
+        self.assertEqual([call.kwargs["dash"] for call in stroke.call_args_list], [None, (2, 4), None])
+        dash_values = [call.args[1:] for call in dash.call_args_list]
+        self.assertEqual(dash_values.count((2, 4)), 2)  # the legend and the corresponding lead
+
+    def test_bad_wire_dash_falls_back_without_losing_valid_color_and_label(self):
+        catalog = {'terminal': {'ports': [{'id': 'e', 'elec': True}]}}
+        graph = {"nodes": [{"id": node, "component_id": "terminal"} for node in ("a", "b")],
+                 "edges": [connection("a", "e", "b", "e")]}
+        key = '["a","e","b","e"]'
+        for invalid in ([0, 1], [1, 1, 1], [True, 3], [5, -1], [float("inf"), 2], [40, 2], ["5", 1], "5 1"):
+            with self.subTest(dash=invalid):
+                circuits = valid_wire_circuits(graph, catalog, {
+                    key: {"label": "公共电源", "color": "#AE4017", "dash": invalid},
+                })
+                self.assertEqual(circuits, {key: ("公共电源", "#ae4017", None)})
 
 
 if __name__ == "__main__":

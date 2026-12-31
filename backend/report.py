@@ -23,7 +23,7 @@ from reportlab.pdfbase.ttfonts import TTFont, TTFError
 from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, Image, KeepTogether, NextPageTemplate,
                                 PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle)
 
-from report_diagrams import build_schematic
+from report_diagrams import WireCircuitLegend, build_schematic, valid_wire_circuits
 from report_dynamic_charts import dynamic_chart_rows
 from simulation_export import MODE_LABELS, STATUS_LABELS, event_label, event_state, run_labels, selected_runs
 
@@ -288,6 +288,7 @@ class DesignReport:
         self.payload = payload
         self.definitions = {entry["id"]: entry for entry in library.get("components", [])}
         self.graph = _logical_graph(payload, self.definitions)
+        self.wire_circuits = valid_wire_circuits(self.graph, self.definitions, payload.get("wire_circuits"))
         self.nodes = self.graph["nodes"]
         self.node_codes = {node["id"]: f"C{index:02d}" for index, node in enumerate(self.nodes, 1)}
         self.assembly_details = _mapping(payload.get("assembly_details"))
@@ -387,6 +388,8 @@ class DesignReport:
         for asset in self.schematic_images:
             header = [_para(self.title, S_SMALL), _para(f"{index:02d}　方案原理图", S_EYEBROW),
                       _para(asset[0], S_HEADING)]
+            if self.wire_circuits and asset[0] != SCHEMATIC_VIEW_TITLES["water"]:
+                header.append(WireCircuitLegend(self.wire_circuits, FONT))
             fits = []
             for orientation, (page_width, page_height) in PAGE_SIZES.items():
                 width = BODY_WIDTH + page_width - A4[0]
@@ -504,7 +507,8 @@ class DesignReport:
         return build_schematic(self.graph, self.definitions, "water", self.names, FONT, BODY_WIDTH)
 
     def electrical(self):
-        return build_schematic(self.graph, self.definitions, "electric", self.names, FONT, BODY_WIDTH)
+        return build_schematic(self.graph, self.definitions, "electric", self.names, FONT, BODY_WIDTH,
+                               wire_circuits=self.wire_circuits)
 
     def components(self):
         if not self.nodes:

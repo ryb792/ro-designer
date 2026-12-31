@@ -100,6 +100,33 @@ class ReportSectionTests(unittest.TestCase):
                                    "schematic_views": [view("electric", "")], "title": "专用接线图"}, LIBRARY)
         self.assertEqual(page_orientations(pdf), ["landscape"])
 
+    def test_canvas_circuit_legend_uses_only_known_electrical_edges_and_keeps_page_fit(self):
+        graph = sample_graph()
+        graph["nodes"].extend([{"id": "power", "component_id": "power"},
+                               {"id": "board", "component_id": "controller"}])
+        graph["edges"].extend([
+            {"from_node": "power", "from_port": "e_plus", "to_node": "board", "to_port": "dc_plus"},
+            {"from_node": "power", "from_port": "e_minus", "to_node": "board", "to_port": "dc_minus"},
+        ])
+        supply = '["power","e_plus","board","dc_plus"]'
+        payload = {
+            "logical_graph": graph, "sections": ["schematic"],
+            "schematic_views": [view("combined", "", (300, 100)), view("water", "", (100, 300)),
+                                view("electric", "", (80, 240))],
+            "wire_circuits": {
+                supply: {"id": "power", "label": " 公共电源\t + ", "color": "#AE4017", "dash": [7, 3]},
+                '["power","e_minus","board","dc_minus"]': {"label": "格式错误", "color": "red"},
+                '["refilter","out","drain","in"]': {"label": "水路", "color": "#005288"},
+                '["missing","out","board","dc_minus"]': {"label": "不存在", "color": "#221144"},
+            },
+        }
+        with patch.object(report, "WireCircuitLegend", wraps=report.WireCircuitLegend) as legends:
+            pdf = report.build_report(payload, LIBRARY)
+        self.assertEqual(page_orientations(pdf), ["landscape", "portrait", "portrait"])
+        self.assertEqual(legends.call_count, 2)
+        for legend in legends.call_args_list:
+            self.assertEqual(legend.args[0], {supply: ("公共电源 +", "#ae4017", (7, 3))})
+
     def test_schematic_rejects_missing_invalid_or_duplicate_capture(self):
         valid = view("combined", "水电总图")
         broken = {"id": "electric", "data_url": "data:image/png;base64,YmxhaA=="}
